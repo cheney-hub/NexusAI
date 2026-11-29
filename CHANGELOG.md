@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Pin CI to `ubuntu-24.04` so Python 3.9 remains available; update Actions to `checkout@v7` and `setup-python@v7`.
+
 ## 0.4.0
 
 - Add `PPOEngine`: linear critic, GAE advantages, minibatch updates and JSON checkpoints.
