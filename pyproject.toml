@@ -4,10 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexusai"
-version = "0.8.1"
-description = "Runnable graph runtime with agent, learning, VLA and WAM adapters"
+version = "1.0.0"
+description = "Small graph runtime with one semantic plan layer and optional learning, VLA and WAM adapters"
 readme = "README.md"
 requires-python = ">=3.9"
+dependencies = []
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "cheney-hub" }]

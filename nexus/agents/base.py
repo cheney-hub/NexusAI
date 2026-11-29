@@ -1,16 +1,10 @@
-"""Agent interface."""
-
+"""Minimal placeholder: ``Agent`` is not part of the canonical v1 API."""
 from __future__ import annotations
-
 from typing import Any, Callable, Optional
 
 
 class Agent:
-    """A named policy wrapper: ``Agent(policy).act(observation)``."""
-
-    def __init__(
-        self, policy: Optional[Callable[[Any], Any]] = None, name: Optional[str] = None
-    ) -> None:
+    def __init__(self, policy: Optional[Callable[[Any], Any]] = None, name: Optional[str] = None) -> None:
         self.policy = policy
         self.name = name or type(self).__name__
 
@@ -20,4 +14,4 @@ class Agent:
         return self.policy(observation)
 
     def __repr__(self) -> str:
-        return f"Agent(name={self.name!r})"
+        return "Agent(name=%r)" % self.name

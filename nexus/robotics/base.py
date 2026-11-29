@@ -1,13 +1,9 @@
-"""Robot interface (documentation-only for now)."""
-
+"""Minimal placeholder: concrete robot drivers are not implemented yet."""
 from __future__ import annotations
-
 from typing import Any
 
 
 class Robot:
-    """Reserve the robot API; concrete drivers are not implemented yet."""
-
     def sense(self) -> Any:
         raise NotImplementedError("Robot.sense() is not implemented")
 

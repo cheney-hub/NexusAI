@@ -1,8 +1,26 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 (unreleased)
 
-- (no unreleased changes)
+- Breaking simplification: the semantic plan layer now has one model,
+  `Instr` + `Plan` + `Job`. `Action`/`Behavior` become `Plan`; `Task`/`Goal`
+  become `Job` configurations; `compile_plan()` and `promote()` replace
+  `PlanCompiler` and `promote_task()`/`promote_goal()`. Old names remain as
+  lazy compatibility shims.
+- One generic `Registry` is shared by runtime, VLA and WAM; one capability
+  authority owns the backend catalog; checkpoint envelope logic has a single
+  implementation. Duplicate registries, capability constants and envelope
+  helpers were removed.
+- One `Policy` engine owns PPO/GRPO updates. `PPO`, `PPOEngine` and `GRPO` are
+  thin compatibility factories. Legacy checkpoint payloads remain readable.
+- One `ChunkPolicy` owns real-time chunk execution; `RealtimePolicy` is an
+  alias. The unreachable fusion/queue branches and pseudo-concurrent
+  `AsyncPrefetcher.workers>1` path were removed.
+- The CLI is reduced to `check` and `train --algo ppo|grpo`; hard-coded demo
+  commands were removed. `import nexus` is lazy: canonical exports stay under
+  25 names and load no heavy submodules.
+- CI runs unit tests on Python 3.9-3.13 and a single `extras` job for Gym,
+  examples and build/twine. Core remains stdlib-only with `dependencies = []`.
 
 ## 0.8.1
 

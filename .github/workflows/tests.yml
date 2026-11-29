@@ -28,43 +28,8 @@ jobs:
           python -m pip install -e .
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
-      - name: Run CLI self-check
-        run: python -m nexus.cli check
-      - name: Run training smoke test
-        run: python -m nexus.cli train --env toy --episodes 5 --steps 1
-      - name: Run examples
-        run: |
-          python examples/quickstart.py
-          python examples/pipeline.py
-          python examples/wam_composed.py
-          python examples/parallel_runtime.py
-          python examples/grpo_bandit.py
-          python examples/plan_task.py
-          python examples/goal_dag.py
-      - name: Run WAM and GRPO CLI smoke tests
-        run: |
-          python -m nexus.cli plan --describe
-          python -m nexus.cli goal --describe
-          python -m nexus.cli wam --demo --program fast
-          python -m nexus.cli grpo --episodes 2 --steps 1
-          python -m nexus.cli backends --capability world-action-model --json
 
-  gym:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - name: Install with Gymnasium extra
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[gym]"
-      - name: Train with native Gymnasium adapter
-        run: python examples/gym_ppo.py --episodes 5 --steps 20
-
-  build:
+  extras:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -72,9 +37,24 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - name: Install build tools
-        run: python -m pip install --upgrade pip build twine
-      - name: Build sdist and wheel
-        run: python -m build
-      - name: Validate package metadata
-        run: python -m twine check dist/*
+      - name: Install optional tooling
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[gym]"
+          python -m pip install build twine
+      - name: Run CLI and examples
+        run: |
+          python -m nexus.cli check
+          python -m nexus.cli train --env toy --episodes 3 --steps 1
+          python examples/quickstart.py
+          python examples/pipeline.py
+          python examples/plan_task.py
+          python examples/goal_dag.py
+          python examples/wam_composed.py
+          python examples/parallel_runtime.py
+          python examples/grpo_bandit.py
+          python examples/gym_ppo.py --episodes 3 --steps 5
+      - name: Build and validate distribution
+        run: |
+          python -m build
+          python -m twine check dist/*

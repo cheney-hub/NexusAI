@@ -1,6 +1,6 @@
 # RFC-0001 Architecture
 
-Status: accepted, implemented incrementally in 0.1–0.8.1.
+Status: accepted; implemented incrementally in 0.1–0.8.1, simplified in 1.0.0.
 
 ## Summary
 
@@ -129,6 +129,37 @@ checkpoints. `promote_goal(strict=True)` lifts a Goal to an `Instruction` when
 its contract and all member task effects are guarded, closing the
 `Instruction → Action → Behavior → Task → Goal → Instruction` recursion.
 Goal checkpoints store a task-level cursor and replay safely.
+
+## Simplification in 1.0.0
+
+### Semantic model
+
+The v0.8 role chain is replaced by three concepts: `Instr`, `Plan` and `Job`.
+`Action`/`Behavior` are aliases of `Plan`; `Task`/`Goal` are parameterisations
+of `Job`. `compile_plan()` replaces `PlanCompiler`, and `promote()` replaces
+`promote_task()`/`promote_goal()`. All old names resolve lazily through the
+package facade, but no duplicate implementation is retained.
+
+### Infrastructure
+
+Runtime, VLA and WAM share one generic `Registry`. `nexus.capabilities` is the
+single authority for capability and backend metadata; `nexus.backends` is a
+shim. `nexus.state` owns session/state/effect context; `nexus.observability`
+is a shim. Checkpoint envelope logic lives only in `nexus.checkpoint`.
+
+### Learning and real-time control
+
+`Policy` is the single PPO/GRPO engine; `PPO`, `PPOEngine` and `GRPO` are thin
+factories. `ChunkPolicy` is the single real-time chunk state machine;
+`RealtimePolicy` is an alias. Legacy checkpoint payloads remain readable, but
+the pseudo-concurrent prefetch path and duplicate rollout workers are removed.
+
+### Compatibility policy change
+
+0.1–0.8.1 treated every addition as append-only. 1.0 is an explicit breaking
+release: public Python names may be aliases and CLI demo commands are removed.
+Graph, Node, transition-dict and backend-status contracts remain stable. The
+acceptance line is still the full `unittest` suite on Python 3.9–3.13.
 
 ## Non-goals
 

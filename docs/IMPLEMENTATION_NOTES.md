@@ -309,3 +309,57 @@ is excluded from the digest, so switching `replay` modes keeps existing
 checkpoints valid. `promote_goal(strict=True)` reuses the task promotion
 guards and also scans every member task for unguarded effects.
 
+## Decisions for 1.0.0
+
+### 1. Reduce concepts before adding features
+
+The audit found that `Task.run()` and `Goal.run()` shared most of their
+lifecycle code, and that `promote_task()` / `promote_goal()` were near-duplicates.
+v1 collapses the five semantic roles into `Instr`, `Plan` and `Job`. A `Job`
+with no children is the old Task; a `Job` with children and a `Success` policy
+is the old Goal. Compatibility names are aliases resolved lazily, so old code
+keeps working without a second implementation.
+
+### 2. One graph builder, one lifecycle boundary
+
+`Plan.compile()` is the only topology compiler. It emits `CompiledFragment`
+values consumed by `Job.compile()`, which adds contract capability
+negotiation, digesting and `Compiled.run()`. This removes the duplicated
+`_ResumeRuntime` wrapping from v0.8: the decorator now delegates scheduling to
+the runtime once and wraps node execution exactly once.
+
+### 3. One registry and one capability authority
+
+Runtime, VLA and WAM previously had three similar registries. v1 introduces a
+generic `Registry`/`SlotRegistry` and makes `nexus.capabilities` the only place
+that defines capability names, backend metadata and negotiation.
+`nexus/backends.py` is now a re-export shim. Status labels remain `slot` and
+`planned` so the documentation does not overclaim model availability.
+
+### 4. One checkpoint envelope
+
+Task and Goal wrote different but overlapping envelope shapes. v1 keeps one
+envelope in `nexus.checkpoint`, with `job`/`success` metadata carried as fields
+rather than separate formats. Resume-safety checks now apply to every `Job`,
+including multi-child jobs that previously skipped them.
+
+### 5. One policy engine and one chunk state machine
+
+PPO, PPOEngine and GRPO duplicated gradient, return, rollout and checkpoint
+logic. They now delegate to one `Policy` engine selected by `mode`. Legacy
+checkpoint payloads are still completed on load. WAM's `RealtimePolicy` and
+`ChunkExecutionPolicy` were duplicate state machines; v1 keeps `ChunkPolicy`
+and aliases the old name. `AsyncPrefetcher` is strictly single-worker because
+the previous `workers>1` path was pseudo-concurrency and its state restore used
+the wrong field names.
+
+### 6. Cheap facade and narrow CLI
+
+`import nexus` previously loaded dozens of submodules and exposed over 100
+names. v1 keeps roughly 25 canonical names in `__all__` and resolves every
+other name through PEP 562 `__getattr__`. The CLI keeps only `check` and
+`train`; hard-coded demo/inspection commands were removed because they encoded
+one particular plan in the command layer. CI follows the same reduction:
+unit tests on Python 3.9–3.13 plus one `extras` job for Gym, examples and
+distribution checks.
+
