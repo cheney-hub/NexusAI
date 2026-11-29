@@ -61,17 +61,18 @@ class JsonCheckpointStore:
         destination.parent.mkdir(parents=True, exist_ok=True)
         payload = Checkpoint.from_data(data).to_dict()
         temporary: Optional[Path] = None
+        compressed_file = destination.suffix == ".gz"
         try:
             with tempfile.NamedTemporaryFile(
-                mode="wt",
-                encoding="utf-8",
+                mode="wb" if compressed_file else "wt",
+                encoding=None if compressed_file else "utf-8",
                 dir=str(destination.parent),
                 prefix=destination.name + ".",
                 suffix=".tmp",
                 delete=False,
             ) as handle:
                 temporary = Path(handle.name)
-                if destination.suffix == ".gz":
+                if compressed_file:
                     with gzip.open(handle, "wt", encoding="utf-8") as compressed:
                         json.dump(payload, compressed, ensure_ascii=False, indent=2)
                 else:

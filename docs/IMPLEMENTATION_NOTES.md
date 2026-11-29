@@ -213,3 +213,59 @@ TensorRT deployment are still adapter slots or planned integrations. v0.7 does
 not simulate them; it makes their contracts explicit so external packages can
 plug in without changing NexusAI's execution core.
 
+## Decisions for 0.8.0
+
+### 1. Semantic roles compile to one graph
+
+The `Instruction → Action → Behavior → Task → Instruction` hierarchy is a
+semantic model, not five executors. `PlanCompiler` flattens every role into a
+`Graph`; `CompiledPlan.run()` still delegates to `Graph.run()` and the same
+local/cluster/injected runtime. This keeps the v0.5-v0.7 core small and avoids
+a second DAG engine.
+
+### 2. Capabilities are requirements, not self-certification
+
+`Contract.capabilities` lists what a unit requires.
+`FunctionInstruction(capabilities=...)` (or an adapter's `capabilities`
+attribute) lists what the backend provides. The two are kept separate so
+`negotiate()` can fail before execution. If they were merged, a missing
+backend would silently satisfy its own requirement.
+
+### 3. Promotion has a safety valve
+
+`promote_task(strict=True)` refuses a Task whose contract lacks input/output
+schemas, termination guarantees, session state or effect guards. This is the
+critical boundary for recursion: without it, a Task with hidden world side
+effects could be cached/retried as if it were a pure `Input -> Output`
+instruction.
+
+### 4. Session paths and effects are first-class context
+
+`ExecutionEnv` carries `SessionScope`, `StateStore`, `CheckpointStore`,
+`EffectLedger`, attempt number and deadline through `Graph.run(ctx=...)`.
+`InstructionNode` extracts it with `ExecutionEnv.from_ctx()`, so existing
+nodes can ignore it while new instructions can opt in without changing the
+node signature.
+
+### 5. Checkpoint resume is node-level and guarded
+
+A Task checkpoint stores `plan_digest`, completed node names, JSON-safe
+outputs, session state and the effect ledger. `_ResumeRuntime` returns cached
+outputs for completed nodes and executes the rest; changing only retry/replay
+policy does not invalidate the digest. Resuming a Task with unguarded effects
+(idempotency key or compensation missing) raises `PlanValidationError` rather
+than replaying physical actions.
+
+### 6. P0 deliberately stops short
+
+Goal scheduling, RACE/QUORUM joins, saga compensation, remote task execution
+and a plan registry remain out of scope. They would need cancellation and
+resource-conflict semantics that a thread-pool graph cannot honestly provide
+yet. The P0 API is deliberately narrow enough to verify end to end.
+
+### 7. Correctness fix carried with the release
+
+`JsonCheckpointStore` opened `.gz` temporary files in text mode before passing
+them to `gzip.open()`, which failed on Windows. It now opens a binary temporary
+file for compressed checkpoints. Existing plain JSON checkpoints are unchanged.
+

@@ -39,8 +39,10 @@ jobs:
           python examples/wam_composed.py
           python examples/parallel_runtime.py
           python examples/grpo_bandit.py
+          python examples/plan_task.py
       - name: Run WAM and GRPO CLI smoke tests
         run: |
+          python -m nexus.cli plan --describe
           python -m nexus.cli wam --demo --program fast
           python -m nexus.cli grpo --episodes 2 --steps 1
           python -m nexus.cli backends --capability world-action-model --json

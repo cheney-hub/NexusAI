@@ -1,6 +1,6 @@
 # RFC-0001 Architecture
 
-Status: accepted, implemented incrementally in 0.1–0.7.
+Status: accepted, implemented incrementally in 0.1–0.8.
 
 ## Summary
 
@@ -84,11 +84,41 @@ External runtimes use `Graph.node_inputs(name, outputs)` and optional
 `Node.spec()` instead of `Graph._incoming`. `ClusterRuntime(mode=...)` resolves
 non-thread modes through `RuntimeRegistry`; thread mode stays the default.
 
+## Extensions added in 0.8
+
+### Semantic plan layer
+
+`nexus.contracts` and `nexus.plan` add an opt-in role model:
+`Contract`/`FieldSpec`/`Effect`/`QoS` describe boundaries,
+`Instruction` is a typed leaf, `Action` is an ordered chain, `Behavior` is a
+serial/parallel topology, and `Task` adds retry/deadline policy, hierarchical
+sessions and checkpoint resume. `promote_task(strict=True)` lifts a Task to an
+Instruction only when its boundary is closed. `nexus.observability` supplies
+`ExecutionEnv`, `SessionScope` and `EffectLedger` through the existing `ctx`.
+
+### Compile-once execution
+
+`PlanCompiler` / `CompiledPlan` flatten all roles into a single `Graph` with a
+stable digest. `CompiledPlan.run()` negotiates capabilities before execution
+and delegates to `Graph.run(runtime=...)`. No new DAG engine, workflow server
+or mandatory dependency is introduced.
+
+### Safe resume boundary
+
+Checkpoints are written only at Task boundaries. They contain the plan digest,
+completed node names, JSON-safe outputs, session state and effects. Replay
+skips completed nodes; resuming unguarded physical side effects is rejected.
+Retry/replay policy is deliberately excluded from the digest so switching
+replay modes does not invalidate a checkpoint.
+
 ## Non-goals
 
 - Bundling VLA/WAM weights, GPU kernels or robot drivers.
 - Replacing PyTorch/JAX/FSDP training at scale.
 - Changing the synchronous `Graph.run()` contract or breaking checkpoints v1/v2.
+- Adding Goal-level scheduling, saga compensation or distributed transactions
+  to the 0.8 P0 plan layer; these need explicit cancellation and resource
+  ownership semantics first.
 
 ## Verification
 

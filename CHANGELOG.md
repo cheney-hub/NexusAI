@@ -4,6 +4,36 @@
 
 - (no unreleased changes)
 
+## 0.8.0
+
+- Add an optional, stdlib-only semantic plan layer: `Contract`, `FieldSpec`,
+  `Effect`, `QoS`, `Instruction`, `FunctionInstruction`, `NodeInstruction`,
+  `Action`, `Behavior`, `Task` and `promote_task()`. The five concepts are
+  semantic roles compiled to the existing `Graph` / `Runtime`, not five new
+  executors; v0.5-v0.7 call paths remain unchanged.
+- Add `Contract` validation for typed input/output fields, declarative effects,
+  required capabilities and termination guarantees. `FunctionInstruction`,
+  `node_as_instruction()`, `model_as_instruction()` and
+  `wam_as_instruction()` adapt callables, graph nodes, VLA models and WAM
+  models without new mandatory dependencies.
+- Add `PlanCompiler` / `CompiledPlan`: sequence, parallel (`all` / `any`),
+  explicit `Bind` edges with field projection, stable plan digests and
+  pre-execution capability negotiation. Capability requirements and provided
+  capabilities are tracked separately so missing backends fail before side
+  effects.
+- Add hierarchical `SessionScope`, `ExecutionEnv` and `EffectLedger` flowing
+  through `Graph.run(ctx=...)`. `Task` adds retry/deadline policy, checkpoint
+  cursor, partial-progress replay and resume-safety checks for unguarded side
+  effects. `promote_task(strict=True)` only lifts tasks with closed I/O
+  schemas, session state and effect guards into reusable instructions.
+- Fix `JsonCheckpointStore` gzip writes: temporary files now open in binary
+  mode before `gzip.open()`, so `.json.gz` task checkpoints work on Windows.
+- Add `nexus plan [--describe]` CLI smoke command for compiled plan inspection.
+- Add `examples/plan_task.py` and `tests/test_v08_plan.py` covering compile
+  equivalence, parallel joins, promotion guards, capability failure before
+  execution, session isolation, checkpoint resume and retry replay. Bump
+  version to 0.8.0.
+
 ## 0.7.0
 
 - Add a stdlib-only contract-first layer above Graph Runtime: session-scoped

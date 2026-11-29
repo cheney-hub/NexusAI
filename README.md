@@ -15,7 +15,7 @@ NexusAI is the runtime layer that connects:
 
 **Build Once. Train Anywhere. Deploy Everywhere.**
 
-> 当前版本 `0.7.0` 是**可运行、可安装、可验证的内核**：在 v0.6 的 Graph Runtime、可组合 WAM、实时 chunk、并行 runtime 与 GRPO 基础上，新增会话级状态、显式 chunk 执行策略、能力协商、runtime 协议和可恢复 checkpoint。全部为增量 API，v0.5/v0.6 调用保持不变。VLA/WAM 权重与机器人驱动仍由外部后端提供；状态表明确区分 `slot` 与 `planned`。
+> 当前版本 `0.8.0` 是**可运行、可安装、可验证的内核**：在 v0.7 的状态/chunk/能力/checkpoint 契约之上，新增可选的语义计划层：`Instruction → Action → Behavior → Task → Instruction` 的递归组合，编译到同一个 Graph Runtime。语义分层、执行扁平化；全部为增量 API，v0.5/v0.6/v0.7 调用保持不变。VLA/WAM 权重与机器人驱动仍由外部后端提供；状态表明确区分 `slot` 与 `planned`。
 
 文档：[RFC-0001](docs/rfc/RFC-0001-Architecture.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [实现说明与调研来源](docs/IMPLEMENTATION_NOTES.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)。零强制依赖，Python 3.9+，MIT 许可证。
 
@@ -50,6 +50,7 @@ nexus wam --slots                             # WAM 适配器插槽
 nexus wam --list-programs                     # WAM 交互程序
 nexus wam --demo --program joint              # 零依赖组合 WAM smoke test
 nexus plugins                                 # 发现 nexus.vla / nexus.wam entry points
+nexus plan --describe                          # 编译 v0.8 语义计划并输出图描述
 nexus grpo --env toy --episodes 10 --group-size 4
 ```
 
@@ -264,6 +265,43 @@ print(decision.to_dict())  # source / committed / stale / fallback ...
 
 能力协商与 runtime 协议也是可选的：`VLARegistry.load(..., require_capabilities=("action-chunk",))` 会在加载时给出类型化 `CapabilityError`；`HTTPVLAModel` 只有显式 `chunked=True` 时才声明 `action-chunk`。`Graph.describe(include_specs=True, include_digest=True)` 暴露节点元数据与结构摘要，外部 runtime 通过 `Graph.node_inputs()` 取输入，不再依赖私有字段。`PPOEngine` / `GRPO` 的 JSON checkpoint 现在原子写入并包含 RNG 与步数/回合计数，旧 checkpoint 仍可读。完整示例：`python examples/contract_first.py`。
 
+### v0.8：语义计划层（编译到 Graph）
+
+v0.8 把“指令 / 动作 / 行为 / 任务 / 提升为指令”做成**可选语义层**，不是新的执行引擎。所有 `Action` / `Behavior` / `Task` 最终都编译成 `Graph`，继续由 `LocalRuntime` / `ClusterRuntime` / 外部 runtime 执行。
+
+```python
+from nexus import (
+    Action, Behavior, Contract, Effect, ExecutionPolicy,
+    FunctionInstruction, QoS, Task, promote_task,
+)
+
+sense_contract = Contract("sense", inputs={"value": "int"}, outputs={"features": "list"})
+act_contract = Contract("act", inputs={"features": "list"}, outputs={"value": "int"})
+task_contract = Contract(
+    "pick", inputs={"value": "int"}, outputs={"value": "int"},
+    effects=(Effect("send_command", target="arm-left", idempotency_key="pick-1"),),
+    qos=QoS(idempotency="key"),
+)
+
+sense = FunctionInstruction(lambda value: {"features": [value]}, contract=sense_contract, name="sense")
+act = FunctionInstruction(lambda data: {"value": data["features"][0] + 1}, contract=act_contract, name="act")
+behavior = Behavior.sequence("pick", (Action.sequence("sense-act", (sense, act)),), contract=task_contract)
+task = Task("pick", task_contract, behavior, policy=ExecutionPolicy(replay="from_checkpoint"))
+
+result = task.run(1, session="robot-left", checkpoint="ckpt/pick.json")
+instruction = promote_task(task, strict=True)  # 契约闭合后才允许提升为指令
+```
+
+关键约束：
+
+- `Contract.capabilities` 表示**要求的能力**，`FunctionInstruction(capabilities=...)` 表示后端**提供的能力**；`Task.run()` 在执行前调用 `negotiate()`，失败不会产生外部副作用。
+- `SessionScope` 将 session 变成层级路径（`robot-left/pick/attempt-2`），配合 v0.7 的 `StateStore` 隔离状态。
+- checkpoint 只在 Task 边界写入，记录 `plan_digest`、`completed` 节点、输出、RNG/session state 与 effect ledger。恢复时跳过已完成节点；有未声明幂等/补偿的副作用时拒绝恢复。
+- `promote_task(strict=True)` 要求输入输出 schema、终止性、session state 和副作用守卫齐全，否则抛 `PlanValidationError`。
+- `Behavior.parallel(join=...)` 支持 `all` / `any`；`Bind` 支持显式端口与字段投影。RACE / QUORUM、Goal 调度与 saga 补偿仍不在 P0 范围内。
+
+完整示例：`python examples/plan_task.py`。
+
 ### 扩展性：并行 Graph 与并行 rollout
 
 `ClusterRuntime`（也叫 `ThreadRuntime`）现在会按依赖层并发执行无依赖节点，而不是抛出 `NotImplementedError`；`ParallelRollout` 用多个环境 worker 收集可直接喂给 `PPOEngine.update()` 的 transition：
@@ -385,6 +423,9 @@ GitHub Actions 在 Python 3.9–3.13 上运行单元测试、CLI、示例，并�
 - [x] 显式 `ChunkExecutionPolicy`：提交前缀、在途 chunk、陈旧/截止时间、fallback
 - [x] 能力协商、runtime 协议/注册表与公开 `Node.spec()` / `Graph.node_inputs()`
 - [x] 原子、可迁移 checkpoint：RNG、步数/回合计数与旧格式兼容
+- [x] 语义计划层：`Contract` / `Instruction` / `Action` / `Behavior` / `Task` / `promote_task`
+- [x] 编译到 Graph：显式绑定、并行 join、能力协商、层级 session 与 Task 边界恢复
+- [ ] `Goal` 多任务成功判定与任务级 DAG 调度（v0.8.1 P1）
 - [ ] 用真实 VLA/WAM 后端权重/驱动替换插槽（需要上游模型与硬件）
 - [ ] 接入 RLinf / LeRobot / IsaacLab 的真实训练后端
 - [ ] 多进程 / 多机 GPU runtime（当前为线程级并行，可注入外部 runtime）

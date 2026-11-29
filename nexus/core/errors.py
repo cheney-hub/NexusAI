@@ -52,6 +52,14 @@ class StructuredError(NexusError):
         return result
 
 
+class ContractError(StructuredError, ValueError):
+    """Raised when a value violates a declared input/output contract."""
+
+
+class PlanValidationError(StructuredError, ValueError):
+    """Raised when a plan cannot be compiled, promoted or safely resumed."""
+
+
 class GraphValidationError(NexusError, ValueError):
     """Raised when a graph cannot be executed (cycle, missing input, bad node)."""
 

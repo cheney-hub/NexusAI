@@ -13,6 +13,13 @@ from .core.node import FunctionNode
 from .learning.grpo import GRPO
 from .learning.ppo_engine import PPOEngine
 from .learning.toy_env import BanditEnv
+from .plan import (
+    Action,
+    Behavior,
+    Contract,
+    FunctionInstruction,
+    Task,
+)
 from .vla.registry import VLARegistry
 from .wam import (
     ComposedWAM,
@@ -197,6 +204,34 @@ def cmd_grpo(args: argparse.Namespace) -> int:
     return 0
 
 
+def _demo_plan():
+    contract = Contract(
+        "cli-plan", inputs={"value": "int"}, outputs={"value": "int"}
+    )
+    first = FunctionInstruction(
+        lambda value: {"value": value + 1}, contract=contract, name="inc"
+    )
+    second = FunctionInstruction(
+        lambda value: {"value": value * 2}, contract=contract, name="double"
+    )
+    behavior = Behavior.sequence(
+        "cli", (Action.sequence("inc-double", (first, second)),), contract=contract
+    )
+    task = Task("cli-plan", contract, behavior)
+    compiled = task.compile()
+    result = task.run(1, session="cli-demo")
+    return {"description": compiled.describe(), "result": result.to_dict()}
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    payload = _demo_plan()
+    if args.describe:
+        print(json.dumps(payload["description"], indent=2, ensure_ascii=False))
+    else:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="nexus", description="NexusAI runtime utilities"
@@ -225,6 +260,11 @@ def build_parser() -> argparse.ArgumentParser:
     wam.add_argument("--discover-plugins", action="store_true", help="load entry-point plugins")
 
     subparsers.add_parser("plugins", help="discover installed VLA and WAM plugins")
+
+    plan = subparsers.add_parser("plan", help="inspect the v0.8 semantic plan layer")
+    plan.add_argument(
+        "--describe", action="store_true", help="only print the compiled graph description"
+    )
 
     grpo = subparsers.add_parser("grpo", help="train a GRPO policy on an environment")
     grpo.add_argument("--env", default="toy", help="'toy' or 'gym:<environment-id>'")
@@ -272,6 +312,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "backends": cmd_backends,
         "wam": cmd_wam,
         "plugins": cmd_plugins,
+        "plan": cmd_plan,
         "grpo": cmd_grpo,
         "train": cmd_train,
     }
