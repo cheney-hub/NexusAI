@@ -1,10 +1,37 @@
 # NexusAI
 
-**Unified infrastructure for agents, robotics and VLA — with a runnable core.**
+Unified Infrastructure for Agent, Robotics and VLA.
 
-原 RFC 见 [RFC-0001](docs/rfc/RFC-0001-Architecture.md)，整合后的架构说明见 [ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+NexusAI is not another model.
 
-当前版本 `0.2.0`：在可运行的 Graph Runtime 之上加入 VLA（Vision-Language-Action）适配器注册表。零第三方依赖，Python 3.9+。
+NexusAI is the runtime layer that connects:
+
+- Vision-Language-Action Models
+- Reinforcement Learning
+- Agent Systems
+- Robotics Platforms
+- Distributed Training
+- Real-world Deployment
+
+**Build Once. Train Anywhere. Deploy Everywhere.**
+
+> 当前版本 `0.2.1` 是**可运行的内核**，不是完整框架。上面是目标定位；下面的状态表说明每个后端名字落地到什么程度。`slot` = 可发现、可加载的适配器插槽（未注册真实工厂时 `infer()` 会明确报错）；`planned` = 尚未接入。不要把这张表读成“七个后端全部可用”。
+
+原 RFC 见 [RFC-0001](docs/rfc/RFC-0001-Architecture.md)，整合架构见 [ARCHITECTURE.md](docs/ARCHITECTURE.md)。零第三方依赖，Python 3.9+。
+
+## Backend status
+
+来源：`nexus.backends.TARGET_BACKENDS`，测试 `tests/test_backends.py` 保证文档与代码一致。
+
+| Backend | 类别 | 状态 | 入口 |
+| --- | --- | --- | --- |
+| LingBot-VLA | VLA | `slot` | `VLARegistry.load("lingbot-vla")` |
+| OpenVLA | VLA | `slot` | `VLARegistry.load("openvla")` |
+| π0 | VLA | `slot` | `VLARegistry.load("pi0")` |
+| NVIDIA GR00T | VLA | `slot` | `VLARegistry.load("gr00t")` |
+| RLinf | Training | `planned` | 待接入 |
+| LeRobot | Robotics | `planned` | 待接入 |
+| IsaacLab | Simulation | `planned` | 待接入 |
 
 ## 先跑起来
 
@@ -69,12 +96,13 @@ def make_model(offset):
 vla.load("toy-vla", offset=2).infer(3)   # 5
 ```
 
-`lingbot-vla` / `openvla` / `pi0` / `gr00t` 目前是**适配器插槽**：可发现、可 `load()`，但没有真实权重；调用 `infer()` 会明确报错。要接入真实后端，只需注册返回 `VLAModel` 的工厂，它就能作为节点接进 `Graph`。
+注册返回 `VLAModel` 的工厂后，该后端就能作为 `FunctionNode` 接进 `Graph`。
 
 ## 目录
 
 | 路径 | 内容 |
 | --- | --- |
+| `nexus/backends.py` | 目标后端目录与状态 |
 | `nexus/core/graph.py` | 图构建、拓扑排序、执行 |
 | `nexus/core/node.py` | `Node` / `FunctionNode` |
 | `nexus/runtime/local.py` | 进程内执行后端 |
@@ -90,10 +118,9 @@ vla.load("toy-vla", offset=2).infer(3)   # 5
 
 - [x] Graph Runtime（拓扑执行、runtime 接口、测试）
 - [x] `trainer.fit()` / `ppo.learn()` 可运行
-- [x] VLA 注册表与插槽机制
+- [x] VLA 注册表、插槽机制与后端状态目录
 - [ ] 用真实 VLA 后端替换插槽（需要模型权重 / 驱动）
-- [ ] `ClusterRuntime` 真实并行执行
+- [ ] 接入 RLinf / LeRobot / IsaacLab
+- [ ] `ClusterRuntime` 真实并行执行（对应 Build Once / Train Anywhere）
 - [ ] `GRPO` 实现
-- [ ] Agent / Robot 与图运行时的深度集成
-
-这是内核而非完整框架：先保证每个 API 可以运行、可以测试，再接入重依赖后端。
+- [ ] Agent / Robot 与图运行时的深度集成（对应 Deploy Everywhere）

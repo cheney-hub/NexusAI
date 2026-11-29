@@ -10,8 +10,10 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List, Optional
 
+from ..backends import vla_slots
+
 Factory = Callable[..., "VLAModel"]
-BUILTIN_SLOTS = ("lingbot-vla", "openvla", "pi0", "gr00t")
+BUILTIN_SLOTS = vla_slots()
 
 
 class VLAModel:
