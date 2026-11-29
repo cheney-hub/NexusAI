@@ -757,7 +757,10 @@ class Job:
     def _write_checkpoint(self, checkpoint: Any, store: CheckpointStore, compiled: Compiled, env: ExecutionEnv, result: Result, error: Optional[Dict[str, Any]]) -> None:
         if checkpoint is None:
             return
-        outputs = {name: item.to_dict() for name, item in result.results.items()} if self.children else dict(result.outputs)
+        if self.children and result.results:
+            outputs = {name: item.to_dict() for name, item in result.results.items()}
+        else:
+            outputs = dict(result.outputs)
         payload = {'format': 'nexus-goal-v1' if self.children else 'nexus-task-v1', 'format_version': '1', 'plan_digest': compiled.digest, 'job': self.name, 'session': env.session.key(), 'attempt': result.attempt, 'cursor': len(result.completed), 'completed': list(result.completed), 'outputs': outputs, 'state': env.state_store.state_dict() if env.state_store is not None else {}, 'effects': env.effects.to_dict(), 'error': error}
         payload['goal' if self.children else 'task'] = self.name
         store.save(checkpoint, payload)

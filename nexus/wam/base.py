@@ -93,11 +93,31 @@ def actions_as_list(value: Any) -> List[Any]:
 
 
 def _accepts(fn: Callable[..., Any], keyword: str) -> bool:
+    """Whether ``fn`` can receive ``keyword`` as a keyword argument.
+
+    A ``**kwargs`` wrapper alone is not enough: ``lambda obs, **kw`` has a
+    differently named positional parameter and rejects ``observation=``.
+    """
     try:
         params = inspect.signature(fn).parameters
     except (TypeError, ValueError):
         return False
-    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()) or keyword in params
+    if keyword in params:
+        return params[keyword].kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    has_var_keyword = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if not has_var_keyword:
+        return False
+    # ``observation=`` is the one keyword that wrapper callers substitute for
+    # a positional argument; a differently named positional parameter rejects
+    # it. Other keywords can safely travel through ``**kwargs``.
+    if keyword == "observation":
+        return not any(
+            p.kind in (inspect.Parameter.POSITIONAL_ONLY,
+                       inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            for p in params.values())
+    return True
 
 
 def prediction_from(value: Any) -> WAMPrediction:

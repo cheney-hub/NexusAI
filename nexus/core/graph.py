@@ -7,7 +7,6 @@ import json
 from collections import defaultdict
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
-from ..runtime.local import LocalRuntime
 from .errors import GraphValidationError, NexusError, NodeExecutionError
 from .node import FunctionNode, Node
 
@@ -186,6 +185,9 @@ class Graph:
         """
         supplied = dict(inputs or {})
         shared = {} if ctx is None else ctx
+        # Imported lazily to keep ``nexus.runtime.base`` importable on its own:
+        # runtime.local re-exports from runtime.base, which imports core.node.
+        from ..runtime.local import LocalRuntime
         executor = runtime or LocalRuntime()
 
         self.validate(supplied)

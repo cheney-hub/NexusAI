@@ -61,7 +61,7 @@ class JsonCheckpointStore:
                 os.fsync(handle.fileno())
             os.replace(str(temporary), str(destination))
             temporary = None
-        except OSError as exc:
+        except (OSError, TypeError, ValueError) as exc:
             raise CheckpointError("cannot write checkpoint %s: %s" % (destination, exc)) from exc
         finally:
             if temporary is not None and temporary.exists():
@@ -76,7 +76,7 @@ class JsonCheckpointStore:
                 data = json.load(handle)
         except (OSError, ValueError) as exc:
             raise CheckpointError("cannot read checkpoint %s: %s" % (source, exc)) from exc
-        return checkpoint_envelope(data)
+        return checkpoint_envelope(migrate(data))
 
 
 default_store = JsonCheckpointStore()

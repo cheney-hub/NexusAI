@@ -1,15 +1,19 @@
 from __future__ import annotations
 import importlib
+import re
 from importlib import metadata
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 __version__ = '1.0.0'
+def _version_key(value: str) -> Tuple[int, ...]:
+    match = re.match(r"^(\d+(?:\.\d+)*)", str(value))
+    return tuple(int(part) for part in match.group(1).split(".")) if match else ()
 try:
     _installed = metadata.version('nexusai')
 except metadata.PackageNotFoundError:
     _installed = __version__
-if _installed and _installed >= __version__:
+if _installed and _version_key(_installed) > _version_key(__version__):
     __version__ = _installed
-del _installed
+del _installed, _version_key
 __all__: List[str] = ['__version__', 'Bind', 'CapabilityError', 'CapabilitySet', 'Compiled', 'Config', 'Contract', 'Effect', 'Graph', 'Instr', 'Job', 'JsonCheckpointStore', 'LocalRuntime', 'Plan', 'Policy', 'QoS', 'Registry', 'Result', 'Success', 'capability', 'compile_plan', 'negotiate', 'NodeInstr', 'FunctionInstr', 'promote']
 _LAZY: Dict[str, Tuple[Tuple[str, str], ...]] = {
     # Canonical v1 API

@@ -252,6 +252,7 @@ class Policy:
     CHECKPOINT_FORMAT = "nexus-ppo-engine-v2"
     LEGACY_FORMAT = "nexus-ppo-engine-v1"
     GRPO_FORMAT = "nexus-grpo-v1"
+    PPO_FORMAT = "nexus-ppo-v1"
     _HYPERPARAMETERS = "n_actions n_features lr gamma clip epochs seed mode advantage lam ent_coef beta hidden_sizes value_lr normalize_advantage minibatch_size value_epochs group_size epsilon".split()
     def __init__(self, n_actions, n_features=None, lr=0.01, gamma=0.99, clip=0.2, epochs=4, seed=None, mode="ppo", advantage="gae", lam=0.95, ent_coef=0.0, beta=0.0, hidden_sizes=(), value_lr=None, normalize_advantage=True, minibatch_size=None, *, value_epochs=1, group_size=4, epsilon=1e-8):
         if n_actions < 2:
@@ -269,6 +270,7 @@ class Policy:
             raise ValueError("hidden_sizes must contain positive integers")
         self.normalize_advantage, self.minibatch_size, self.value_epochs, self.group_size, self.epsilon = bool(normalize_advantage), minibatch_size, int(value_epochs), int(group_size), float(epsilon)
         self.rng, self.weights, self.baseline, self.steps, self.episodes = random.Random(seed), None, 0.0, 0, 0
+        self._value_lr = value_lr
         self.value = ValueFunction(lr if value_lr is None else value_lr)
         self._use_critic = advantage == "gae" or value_lr is not None
         self.policy_type = "mlp" if self.hidden_sizes else "linear"
@@ -464,22 +466,25 @@ class Policy:
         result.update({k: v for k, v in last_stats.items() if k not in ("updates", "groups", "truncated")})
         return result
     def hyperparameters(self):
-        values = (self.n_actions, self.n_features, self.lr, self.gamma, self.clip, self.epochs, self.seed, self.mode, self.advantage, self.lam, self.ent_coef, self.beta, list(self.hidden_sizes), self.value.lr, self.normalize_advantage, self.minibatch_size, self.value_epochs, self.group_size, self.epsilon)
+        values = (self.n_actions, self.n_features, self.lr, self.gamma, self.clip, self.epochs, self.seed, self.mode, self.advantage, self.lam, self.ent_coef, self.beta, list(self.hidden_sizes), self._value_lr, self.normalize_advantage, self.minibatch_size, self.value_epochs, self.group_size, self.epsilon)
         return dict(zip(self._HYPERPARAMETERS, values))
     def state_dict(self):
         payload = {"format": self.GRPO_FORMAT if self.mode == "grpo" else self.CHECKPOINT_FORMAT, "checkpoint_version": 2, "hyperparameters": self.hyperparameters(), "weights": self.weights, "baseline": self.baseline, "rng_state": self.rng_state(), "training_state": self.training_state()}
-        if self.mode != "grpo":
-            payload.update({"policy": self.policy_type, "value_weights": self.value.weights, "value_bias": self.value.bias, "mlp": self._mlp.state_dict() if self._mlp is not None else None})
+        payload.update({"policy": self.policy_type, "use_critic": self._use_critic,
+                        "value_weights": self.value.weights, "value_bias": self.value.bias,
+                        "mlp": self._mlp.state_dict() if self._mlp is not None else None})
         return payload
     def load_state_dict(self, data):
         self.weights, self.baseline = data.get("weights"), data.get("baseline", 0.0)
-        if self.mode != "grpo":
-            self.value.weights, self.value.bias = data.get("value_weights"), data.get("value_bias", 0.0)
-            if data.get("mlp"):
-                if self._mlp is None:
-                    raise ValueError("checkpoint contains MLP weights for a linear engine")
-                self._mlp.load_state_dict(data["mlp"])
-                self.n_features = self._mlp.n_features
+        if "use_critic" in data:
+            self._use_critic = bool(data["use_critic"])
+        if data.get("value_weights") is not None:
+            self.value.weights, self.value.bias = data["value_weights"], data.get("value_bias", 0.0)
+        if data.get("mlp"):
+            if self._mlp is None:
+                raise ValueError("checkpoint contains MLP weights for a linear engine")
+            self._mlp.load_state_dict(data["mlp"])
+            self.n_features = self._mlp.n_features
         self.load_rng_state(data.get("rng_state", self.rng_state()))
         self.load_training_state(data.get("training_state", {}))
     def save(self, path):
@@ -489,7 +494,8 @@ class Policy:
         data, fmt = default_store.load(path), None
         fmt = data.get("format")
         grpo = fmt == cls.GRPO_FORMAT
-        if fmt not in (cls.CHECKPOINT_FORMAT, cls.LEGACY_FORMAT, cls.GRPO_FORMAT) or (cls is not Policy and grpo != (cls.CHECKPOINT_FORMAT == cls.GRPO_FORMAT)):
+        supported = (cls.CHECKPOINT_FORMAT, cls.LEGACY_FORMAT, cls.GRPO_FORMAT, cls.PPO_FORMAT)
+        if fmt not in supported or (cls is not Policy and grpo != (cls.CHECKPOINT_FORMAT == cls.GRPO_FORMAT)):
             raise ValueError("unsupported checkpoint format")
         defaults = dict(mode="grpo" if grpo else "ppo", advantage="group" if grpo else "gae", lam=0.95, seed=None, ent_coef=0.0, beta=0.0, hidden_sizes=(), value_lr=0.01, normalize_advantage=fmt != cls.LEGACY_FORMAT, minibatch_size=0, value_epochs=1, group_size=4, epsilon=1e-8)
         defaults.update(data["hyperparameters"])

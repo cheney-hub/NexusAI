@@ -1,6 +1,30 @@
 # Changelog
 
-## 1.0.0 (unreleased)
+## 1.0.1 (unreleased)
+
+Post-tag fixes only. `v1.0.0` remains at commit `e591efb`; no history was rewritten.
+
+- Fix canonical import order: `import nexus.runtime.base` no longer fails with a
+  circular-import error; `LocalRuntime` is imported lazily inside `Graph.run()`.
+- Normalise capability declarations: a bare string is one capability name (not
+  one character per name), and `RuntimeCapabilities` objects are accepted by
+  `capability_report()` / `negotiate()`.
+- Wire `migrate()` into `JsonCheckpointStore.load()`; serialisation failures now
+  raise `CheckpointError` instead of leaking `TypeError`.
+- `ChunkPolicy`: `observe()` now feeds `step()`; failed prefetches are discarded
+  and can be resubmitted; sync inference errors reach `fallback=`; kwargs are
+  forwarded on the prefetch path.
+- Learning checkpoints: preserve GRPO MLP weights, keep the original
+  `value_lr=None` sentinel so critic mode does not flip on load, and let
+  `Policy.load()` read legacy `nexus-ppo-v1` checkpoints.
+- CLI: `--policy linear` stays linear, `--policy mlp` defaults to one 32-unit
+  hidden layer, and `--hidden` is honoured for GRPO as well.
+- Failed multi-child `Job.run()` now retains partial outputs in its checkpoint.
+- `__version__` compares numeric release tuples instead of raw strings.
+- `WAM` helper functions now work with positional `obs, **kwargs` callables, as
+  used in the README example.
+
+## 1.0.0
 
 - Breaking simplification: the semantic plan layer now has one model,
   `Instr` + `Plan` + `Job`. `Action`/`Behavior` become `Plan`; `Task`/`Goal`
