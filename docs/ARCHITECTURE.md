@@ -14,10 +14,20 @@ Agent / Robot / VLA adapters
      Runtime (Local / Cluster*)
 ```
 
-* **Core** — `Graph` 负责拓扑排序、依赖注入和结果收集；`Node.step(inputs, ctx)` 是唯一执行契约。
+* **Core** — `Graph` 负责拓扑排序、依赖注入和结果收集；`Node.step(inputs, ctx)` 是唯一执行契约。`validate()` 在运行前检查环、缺失输入和未实现节点；`describe()` 输出机器可读的图结构；节点失败被包装成带节点名的 `NodeExecutionError`，原异常保留为 `__cause__`。
 * **Runtime** — `LocalRuntime` 同步执行；`ClusterRuntime` 目前是接口占位，不伪装成已实现。
-* **Learning** — `Trainer.fit()` 提供最小 SGD 基线；`PPO.learn()` 提供离散动作的 clipped surrogate 更新。两者都不依赖 numpy/torch。
+* **Learning** — `Trainer.fit()` 提供最小 SGD 基线；`PPO.learn()` 用于批量 episode，`PPO.update()` 接收外部收集的 transition，使图可以自己编排训练循环。两者都不依赖 numpy/torch。
 * **VLA** — `VLARegistry` 用工厂注册后端。`lingbot-vla`、`openvla`、`pi0`、`gr00t` 作为插槽存在：名字可发现，可 `load()`，但没有真实权重时 `infer()` 明确抛错。
+
+## End-to-end flow
+
+`examples/pipeline.py` 展示图作为编排层的最小完整闭环：
+
+```text
+reset → policy (VLA adapter) → env_step → update (PPO.update)
+```
+
+每一步都是 `FunctionNode`；`Graph.run()` 负责拓扑执行与错误定位。这说明 “runtime layer” 不是口号，而是可运行的代码路径。
 
 ## Target backends
 
@@ -35,11 +45,22 @@ Agent / Robot / VLA adapters
 
 `slot` 表示可发现、可加载的适配器插槽；`planned` 表示尚未接入。注册返回 `VLAModel` 的工厂即可把插槽升级为真实后端，并作为 `FunctionNode` 接进图。
 
+## Operator surface
+
+安装后提供 `nexus` CLI：
+
+- `nexus check` — 安装自检与 smoke graph
+- `nexus describe` — 输出示例图描述（JSON）
+- `nexus backends [--json]` — 后端状态清单
+
+CI 在 Python 3.9–3.13 上执行单测、CLI 自检和两个示例，保证“可运行”不是仅在作者机器上成立。
+
 ## 设计约束
 
-1. 零第三方依赖，保证任何 GitHub 用户克隆后可以立刻运行测试和示例。
+1. 零强制依赖，保证任何 GitHub 用户克隆后可以立刻运行测试和示例。
 2. 不把占位接口伪装成完整实现——插槽、未实现后端都要在 API 上显式表达。
-3. 每个公开能力都有可执行测试；`python -m unittest discover -s tests` 是验收线。
+3. 失败必须可诊断：节点名 + 异常链。
+4. 每个公开能力都有可执行测试；`python -m unittest discover -s tests` 是验收线。
 
 ## 已知边界
 

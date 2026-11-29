@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import random
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 Transition = Tuple[Tuple[float, ...], int, float, float]
 
@@ -39,6 +39,7 @@ class PPO:
         self.epochs = epochs
         self.rng = random.Random(seed)
         self.weights: Optional[List[List[float]]] = None
+        self.baseline = 0.0
 
     def _ensure_weights(self, state: Sequence[float]) -> None:
         size = len(state)
@@ -77,6 +78,35 @@ class PPO:
                 return action
         return self.n_actions - 1
 
+    def update(self, experiences: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+        """Apply one PPO step to externally collected transitions.
+
+        Each experience needs ``state``, ``action`` and ``reward``. This is
+        the online counterpart of :meth:`learn`, so a graph can collect and
+        feed transitions itself.
+        """
+        if not experiences:
+            raise ValueError("experiences must not be empty")
+
+        transitions: List[Transition] = []
+        for experience in experiences:
+            state = tuple(float(value) for value in experience["state"])
+            action = int(experience["action"])
+            if not 0 <= action < self.n_actions:
+                raise ValueError(f"action out of range: {action}")
+            probability = self.probs(state)[action]
+            transitions.append((state, action, probability, float(experience["reward"])))
+
+        returns = self._discounted_returns(transitions)
+        advantages = [value - self.baseline for value in returns]
+        applied = self._update(transitions, advantages)
+        self.baseline += 0.1 * (sum(returns) / len(returns) - self.baseline)
+        return {
+            "updates": applied,
+            "baseline": self.baseline,
+            "mean_return": sum(returns) / len(returns),
+        }
+
     def learn(self, env: Any, episodes: int = 100, max_steps: int = 20) -> Dict[str, Any]:
         """Collect episodes and update the policy; return training statistics."""
         if episodes < 1 or max_steps < 1:
@@ -84,31 +114,26 @@ class PPO:
 
         episode_rewards: List[float] = []
         updates = 0
-        baseline = 0.0
         for _ in range(episodes):
             state = env.reset()
-            transitions: List[Transition] = []
+            experiences: List[Dict[str, Any]] = []
             total_reward = 0.0
             for _ in range(max_steps):
-                probabilities = self.probs(state)
                 action = self.act(state)
                 outcome = env.step(action)
                 if len(outcome) == 4:
                     next_state, reward, done, _ = outcome
                 else:
                     next_state, reward, done = outcome
-                transitions.append((tuple(state), action, probabilities[action], float(reward)))
+                experiences.append(
+                    {"state": state, "action": action, "reward": float(reward)}
+                )
                 total_reward += float(reward)
                 state = next_state
                 if done:
                     break
 
-            returns = self._discounted_returns(transitions)
-            # A running baseline works even for one-step episodes, where
-            # per-batch standardization would make every advantage zero.
-            advantages = [value - baseline for value in returns]
-            updates += self._update(transitions, advantages)
-            baseline += 0.1 * (sum(returns) / len(returns) - baseline)
+            updates += self.update(experiences)["updates"]
             episode_rewards.append(total_reward)
 
         tail = episode_rewards[-min(10, len(episode_rewards)) :]

@@ -1,6 +1,6 @@
 import unittest
 
-from nexus import FunctionNode, Graph, LocalRuntime
+from nexus import FunctionNode, Graph, LocalRuntime, NodeExecutionError
 from nexus.core.node import Node
 
 
@@ -71,6 +71,26 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(second.seen, {"first": 3})
         self.assertEqual(ctx["visits"], ["first", "second"])
         self.assertEqual(runtime.calls, ["first", "second"])
+
+    def test_validate_and_describe(self):
+        graph = Graph("inspect")
+        graph.add_node(FunctionNode(lambda x: x + 1, name="inc"))
+        graph.connect("x", "inc", key="x")
+
+        with self.assertRaisesRegex(ValueError, "missing graph inputs: x"):
+            graph.validate()
+        self.assertTrue(graph.validate({"x": 1}))
+        self.assertEqual(graph.describe()["order"], ["inc"])
+        self.assertEqual(graph.describe()["edges"], [{"from": "x", "to": "inc", "key": "x"}])
+
+    def test_node_failure_reports_node_name_and_keeps_cause(self):
+        graph = Graph("failure")
+        graph.add_node(FunctionNode(lambda: 1 / 0, name="explode"))
+
+        with self.assertRaises(NodeExecutionError) as caught:
+            graph.run()
+        self.assertIn("explode", str(caught.exception))
+        self.assertIsInstance(caught.exception.__cause__, ZeroDivisionError)
 
 
 if __name__ == "__main__":

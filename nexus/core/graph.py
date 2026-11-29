@@ -6,6 +6,7 @@ from collections import defaultdict, deque
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 from ..runtime.local import LocalRuntime
+from .errors import GraphValidationError, NexusError, NodeExecutionError
 from .node import FunctionNode, Node
 
 NodeLike = Union[Node, Callable[..., Any]]
@@ -85,8 +86,42 @@ class Graph:
                 if indegree[child] == 0:
                     queue.append(child)
         if len(result) != len(self.nodes):
-            raise ValueError("cycle detected in graph")
+            raise GraphValidationError("cycle detected in graph")
         return result
+
+    def validate(self, inputs: Optional[Mapping[str, Any]] = None) -> bool:
+        """Check cycles, missing inputs and unimplemented nodes before running."""
+        issues: List[str] = []
+        try:
+            self.order()
+        except GraphValidationError as exc:
+            issues.append(str(exc))
+
+        supplied = inputs or {}
+        external = {src for src, _ in self.edges if src not in self.nodes}
+        missing = sorted(name for name in external if name not in supplied)
+        if missing:
+            issues.append("missing graph inputs: " + ", ".join(missing))
+
+        for name, node in self.nodes.items():
+            if type(node).step is Node.step:
+                issues.append(f"node {name!r} does not implement step()")
+
+        if issues:
+            raise GraphValidationError("; ".join(issues))
+        return True
+
+    def describe(self) -> Dict[str, Any]:
+        """Return an introspectable description of the graph."""
+        return {
+            "name": self.name,
+            "nodes": list(self.nodes),
+            "edges": [
+                {"from": src, "to": dst, "key": key}
+                for (src, dst), key in self.edges.items()
+            ],
+            "order": self.order(),
+        }
 
     def run(
         self,
@@ -103,16 +138,17 @@ class Graph:
         shared = {} if ctx is None else ctx
         executor = runtime or LocalRuntime()
 
-        external = {src for src, _ in self.edges if src not in self.nodes}
-        missing = sorted(name for name in external if name not in supplied)
-        if missing:
-            raise ValueError(f"missing graph inputs: {', '.join(missing)}")
-
+        self.validate(supplied)
         order = self.order()
         outputs: Dict[str, Any] = dict(supplied)
         for name in order:
             node_inputs = {port: outputs[src] for src, port in self._incoming[name]}
-            outputs[name] = executor.execute(self.nodes[name], node_inputs, shared)
+            try:
+                outputs[name] = executor.execute(self.nodes[name], node_inputs, shared)
+            except NexusError:
+                raise
+            except Exception as exc:
+                raise NodeExecutionError(f"node {name!r} failed: {exc}") from exc
         return {name: outputs[name] for name in order}
 
     def __call__(self, inputs: Optional[Mapping[str, Any]] = None, **kwargs: Any) -> Dict[str, Any]:

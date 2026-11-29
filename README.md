@@ -15,9 +15,33 @@ NexusAI is the runtime layer that connects:
 
 **Build Once. Train Anywhere. Deploy Everywhere.**
 
-> 当前版本 `0.2.1` 是**可运行的内核**，不是完整框架。上面是目标定位；下面的状态表说明每个后端名字落地到什么程度。`slot` = 可发现、可加载的适配器插槽（未注册真实工厂时 `infer()` 会明确报错）；`planned` = 尚未接入。不要把这张表读成“七个后端全部可用”。
+> 当前版本 `0.3.0` 是**可运行的内核**，不是完整框架。上面是目标定位；下面的状态表说明每个后端名字落地到什么程度。`slot` = 可发现、可加载的适配器插槽（未注册真实工厂时 `infer()` 会明确报错）；`planned` = 尚未接入。不要把这张表读成“七个后端全部可用”。
 
-原 RFC 见 [RFC-0001](docs/rfc/RFC-0001-Architecture.md)，整合架构见 [ARCHITECTURE.md](docs/ARCHITECTURE.md)。零第三方依赖，Python 3.9+。
+文档：[RFC-0001](docs/rfc/RFC-0001-Architecture.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)。零强制依赖，Python 3.9+，MIT 许可证。
+
+## Install
+
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# macOS/Linux: source .venv/bin/activate
+python -m pip install -e .
+```
+
+从仓库根目录也可以直接跑示例（示例会自行处理 `sys.path`）。
+
+## CLI
+
+安装后获得 `nexus` 命令：
+
+```bash
+nexus check                 # 安装自检：验证图并跑一个 smoke graph
+nexus describe              # 打印示例图的结构（JSON）
+nexus backends              # 列出后端状态
+nexus backends --json       # JSON 输出，便于脚本消费
+```
+
+CI 里对应的是 `python -m nexus.cli check`。
 
 ## Backend status
 
@@ -33,18 +57,9 @@ NexusAI is the runtime layer that connects:
 | LeRobot | Robotics | `planned` | 待接入 |
 | IsaacLab | Simulation | `planned` | 待接入 |
 
-## 先跑起来
+## 能跑的接口
 
-```bash
-python examples/quickstart.py
-python -m unittest discover -s tests
-```
-
-不需要 `pip install`；示例会把仓库根目录加入 `sys.path`。
-
-## 四个能跑的接口
-
-### 1. `graph.run()` — 拓扑执行
+### `graph.run()` — 拓扑执行
 
 ```python
 from nexus import Graph, FunctionNode
@@ -52,15 +67,16 @@ from nexus import Graph, FunctionNode
 graph = Graph("arithmetic")
 graph.add_node(FunctionNode(lambda x: x + 1, name="inc"))
 graph.add_node(FunctionNode(lambda inc: inc * 10, name="scale"))
-graph.connect("x", "inc", key="x")      # "x" 是外部输入
+graph.connect("x", "inc", key="x")
 graph.connect("inc", "scale", key="inc")
 
 print(graph.run({"x": 2}))              # {'inc': 3, 'scale': 30}
+print(graph.describe()["order"])        # ['inc', 'scale']
 ```
 
-支持环检测、缺失输入校验、共享 `ctx` 和自定义 runtime（实现 `execute(node, inputs, ctx)`）。
+支持 `graph.validate(inputs)` 预检（环、缺失输入、未实现节点）、共享 `ctx`、自定义 runtime。
 
-### 2. `trainer.fit()` — 最小 SGD 训练器
+### `trainer.fit()` — 最小 SGD 训练器
 
 ```python
 from nexus import Trainer
@@ -71,17 +87,19 @@ print(result["history"][0], "->", result["history"][-1])
 print(trainer.predict([5]))
 ```
 
-### 3. `ppo.learn()` — clipped surrogate 策略梯度
+### `ppo.learn()` / `ppo.update()` — 策略梯度
 
 ```python
 from nexus import PPO
 
 ppo = PPO(n_actions=3, lr=0.2, epochs=4, seed=7)
 stats = ppo.learn(env, episodes=200, max_steps=1)  # env: reset()/step()
-action = ppo.act([1.0], greedy=True)
+
+# 图自己收集 transition 时，用在线接口：
+ppo.update([{"state": [1.0], "action": 2, "reward": 1.0}])
 ```
 
-### 4. `VLARegistry` — VLA 后端适配器
+### `VLARegistry` — VLA 后端适配器
 
 ```python
 from nexus import FunctionVLAModel, Graph, FunctionNode, VLARegistry
@@ -96,31 +114,57 @@ def make_model(offset):
 vla.load("toy-vla", offset=2).infer(3)   # 5
 ```
 
-注册返回 `VLAModel` 的工厂后，该后端就能作为 `FunctionNode` 接进 `Graph`。
+## 端到端管线
 
-## 目录
+`examples/pipeline.py` 用一个图串起 reset → VLA policy → env step → PPO update：
 
-| 路径 | 内容 |
-| --- | --- |
-| `nexus/backends.py` | 目标后端目录与状态 |
-| `nexus/core/graph.py` | 图构建、拓扑排序、执行 |
-| `nexus/core/node.py` | `Node` / `FunctionNode` |
-| `nexus/runtime/local.py` | 进程内执行后端 |
-| `nexus/learning/trainer.py` | SGD 线性模型 |
-| `nexus/learning/ppo.py` | 离散动作 PPO |
-| `nexus/vla/registry.py` | VLA 适配器注册表 |
-| `nexus/agents/base.py` | Agent 接口 |
-| `nexus/robotics/base.py` | Robot 接口 |
-| `tests/` | 可执行单元测试 |
-| `examples/quickstart.py` | 四个接口的完整演示 |
+```bash
+python examples/pipeline.py
+# pipeline order: ['reset', 'policy', 'env_step', 'update']
+# greedy accuracy after 120 graph-driven steps: 67%
+```
+
+这才是 NexusAI 的核心用法：图不是孤立 demo，而是训练/推理循环的编排层。
+
+## 失败诊断
+
+节点抛错会包装成 `NodeExecutionError`，消息里带节点名，原异常保留在 `__cause__`：
+
+```python
+from nexus import Graph, FunctionNode, NodeExecutionError
+
+graph = Graph("bad")
+graph.add_node(FunctionNode(lambda: 1 / 0, name="explode"))
+try:
+    graph.run()
+except NodeExecutionError as exc:
+    print(exc)              # node 'explode' failed: division by zero
+    print(type(exc.__cause__).__name__)  # ZeroDivisionError
+```
+
+## 验证
+
+```bash
+python -m unittest discover -s tests
+python examples/quickstart.py
+python examples/pipeline.py
+nexus check
+```
+
+GitHub Actions 在 Python 3.9–3.13 上自动跑同一套命令。
 
 ## 路线图
 
-- [x] Graph Runtime（拓扑执行、runtime 接口、测试）
-- [x] `trainer.fit()` / `ppo.learn()` 可运行
-- [x] VLA 注册表、插槽机制与后端状态目录
+- [x] Graph Runtime（拓扑执行、校验、诊断、runtime 接口）
+- [x] `trainer.fit()` / `PPO.learn()` / `PPO.update()` 可运行
+- [x] VLA 注册表、插槽机制、后端状态目录
+- [x] CLI、CI、MIT 许可证、贡献指南、端到端管线
 - [ ] 用真实 VLA 后端替换插槽（需要模型权重 / 驱动）
 - [ ] 接入 RLinf / LeRobot / IsaacLab
 - [ ] `ClusterRuntime` 真实并行执行（对应 Build Once / Train Anywhere）
 - [ ] `GRPO` 实现
 - [ ] Agent / Robot 与图运行时的深度集成（对应 Deploy Everywhere）
+
+## License
+
+MIT — 见 [LICENSE](LICENSE)。

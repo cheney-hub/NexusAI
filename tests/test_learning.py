@@ -49,6 +49,16 @@ class LearningTests(unittest.TestCase):
         self.assertGreater(stats["updates"], 0)
         self.assertGreaterEqual(greedy_accuracy(policy), before)
 
+    def test_ppo_update_accepts_external_experiences(self):
+        policy = PPO(n_actions=3, lr=0.2, epochs=2, seed=5)
+        stats = policy.update(
+            [{"state": [1.0], "action": 2, "reward": 1.0} for _ in range(20)]
+        )
+        self.assertGreater(stats["updates"], 0)
+        self.assertIn("baseline", stats)
+        with self.assertRaises(ValueError):
+            policy.update([])
+
 
 if __name__ == "__main__":
     unittest.main()
