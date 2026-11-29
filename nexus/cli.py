@@ -10,6 +10,8 @@ from . import __version__
 from .backends import TARGET_BACKENDS
 from .core.graph import Graph
 from .core.node import FunctionNode
+from .learning.ppo_engine import PPOEngine
+from .learning.toy_env import BanditEnv
 
 
 def _health_graph() -> Graph:
@@ -53,6 +55,40 @@ def cmd_describe(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_env(spec: str):
+    if spec == "toy":
+        return BanditEnv(seed=7), 3
+    if spec.startswith("gym:"):
+        from .learning.gym_env import GymEnvAdapter
+
+        env = GymEnvAdapter(spec.split(":", 1)[1], seed=7)
+        return env, env.n_actions
+    raise ValueError("env must be 'toy' or 'gym:<environment-id>'")
+
+
+def cmd_train(args: argparse.Namespace) -> int:
+    try:
+        env, n_actions = _resolve_env(args.env)
+    except (RuntimeError, ValueError) as exc:
+        print(f"nexus train: {exc}")
+        return 2
+
+    engine = PPOEngine(
+        n_actions=n_actions,
+        lr=args.lr,
+        gamma=args.gamma,
+        epochs=args.epochs,
+        minibatch_size=args.minibatch,
+        seed=args.seed,
+    )
+    stats = engine.learn(env, episodes=args.episodes, max_steps=args.steps)
+    print(json.dumps(stats, indent=2))
+    if args.out:
+        path = engine.save(args.out)
+        print(f"checkpoint saved to {path}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="nexus", description="NexusAI runtime utilities"
@@ -65,6 +101,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     backends = subparsers.add_parser("backends", help="list target backends and status")
     backends.add_argument("--json", action="store_true", help="emit JSON")
+
+    train = subparsers.add_parser("train", help="train a PPOEngine on an environment")
+    train.add_argument("--env", default="toy", help="'toy' or 'gym:<environment-id>'")
+    train.add_argument("--episodes", type=int, default=200)
+    train.add_argument("--steps", type=int, default=20)
+    train.add_argument("--lr", type=float, default=0.1)
+    train.add_argument("--gamma", type=float, default=0.99)
+    train.add_argument("--epochs", type=int, default=4)
+    train.add_argument("--minibatch", type=int, default=0, help="0 = full batch")
+    train.add_argument("--seed", type=int, default=None)
+    train.add_argument("--out", default=None, help="JSON checkpoint path")
     return parser
 
 
@@ -74,6 +121,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "check": cmd_check,
         "describe": cmd_describe,
         "backends": cmd_backends,
+        "train": cmd_train,
     }
     return commands[args.command](args)
 

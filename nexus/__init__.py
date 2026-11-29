@@ -6,15 +6,18 @@ from .core.errors import GraphValidationError, NexusError, NodeExecutionError
 from .core.graph import Graph
 from .core.node import FunctionNode, Node
 from .learning.ppo import PPO
+from .learning.ppo_engine import PPOEngine, ValueFunction
+from .learning.toy_env import BanditEnv
 from .learning.trainer import Trainer
 from .runtime.local import LocalRuntime
 from .vla.registry import FunctionVLAModel, VLAModel, VLARegistry, registry
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "Agent",
     "BackendSpec",
+    "BanditEnv",
     "FunctionNode",
     "FunctionVLAModel",
     "Graph",
@@ -24,8 +27,10 @@ __all__ = [
     "Node",
     "NodeExecutionError",
     "PPO",
+    "PPOEngine",
     "TARGET_BACKENDS",
     "Trainer",
+    "ValueFunction",
     "VLAModel",
     "VLARegistry",
     "registry",

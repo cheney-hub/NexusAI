@@ -114,6 +114,7 @@ class PPO:
 
         episode_rewards: List[float] = []
         updates = 0
+        last_stats: Dict[str, Any] = {}
         for _ in range(episodes):
             state = env.reset()
             experiences: List[Dict[str, Any]] = []
@@ -133,7 +134,8 @@ class PPO:
                 if done:
                     break
 
-            updates += self.update(experiences)["updates"]
+            last_stats = self.update(experiences)
+            updates += last_stats["updates"]
             episode_rewards.append(total_reward)
 
         tail = episode_rewards[-min(10, len(episode_rewards)) :]
@@ -142,6 +144,7 @@ class PPO:
             "mean_reward": sum(tail) / len(tail),
             "best_reward": max(episode_rewards),
             "updates": updates,
+            **{key: value for key, value in last_stats.items() if key != "updates"},
         }
 
     def _discounted_returns(self, transitions: List[Transition]) -> List[float]:

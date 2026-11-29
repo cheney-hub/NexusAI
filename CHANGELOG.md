@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- Add `PPOEngine`: linear critic, GAE advantages, minibatch updates and JSON checkpoints.
+- Add optional Gymnasium adapter and `gym` extra (`pip install -e ".[gym]"`).
+- Add `nexus train` CLI command with `--env toy|gym:<id>` and `--out` checkpoint.
+- Keep lightweight `PPO` for zero-dependency teaching and backward compatibility.
+- Enrich `learn()` stats with the last `update()` metrics.
+
 ## 0.3.0
 
 - Add `nexus` CLI: `check`, `describe`, `backends` (with `--json`).

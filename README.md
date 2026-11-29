@@ -15,7 +15,7 @@ NexusAI is the runtime layer that connects:
 
 **Build Once. Train Anywhere. Deploy Everywhere.**
 
-> 当前版本 `0.3.0` 是**可运行的内核**，不是完整框架。上面是目标定位；下面的状态表说明每个后端名字落地到什么程度。`slot` = 可发现、可加载的适配器插槽（未注册真实工厂时 `infer()` 会明确报错）；`planned` = 尚未接入。不要把这张表读成“七个后端全部可用”。
+> 当前版本 `0.4.0` 是**可运行的内核**：Graph Runtime + 实用级 PPOEngine 已经落地，但 VLA 后端仍是适配器插槽。上面是目标定位；下面的状态表说明每个后端名字落地到什么程度。`slot` = 可发现、可加载的适配器插槽（未注册真实工厂时 `infer()` 会明确报错）；`planned` = 尚未接入。不要把这张表读成“七个后端全部可用”。
 
 文档：[RFC-0001](docs/rfc/RFC-0001-Architecture.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)。零强制依赖，Python 3.9+，MIT 许可证。
 
@@ -26,6 +26,8 @@ python -m venv .venv
 # Windows: .venv\Scripts\activate
 # macOS/Linux: source .venv/bin/activate
 python -m pip install -e .
+# 可选：Gymnasium 环境支持
+python -m pip install -e ".[gym]"
 ```
 
 从仓库根目录也可以直接跑示例（示例会自行处理 `sys.path`）。
@@ -39,9 +41,11 @@ nexus check                 # 安装自检：验证图并跑一个 smoke graph
 nexus describe              # 打印示例图的结构（JSON）
 nexus backends              # 列出后端状态
 nexus backends --json       # JSON 输出，便于脚本消费
+nexus train --env toy --episodes 200 --steps 1 --out policy.json
+nexus train --env gym:CartPole-v1 --episodes 200 --steps 200
 ```
 
-CI 里对应的是 `python -m nexus.cli check`。
+CI 里对应的是 `python -m nexus.cli check` 和一个短 `train` smoke test。
 
 ## Backend status
 
@@ -87,17 +91,30 @@ print(result["history"][0], "->", result["history"][-1])
 print(trainer.predict([5]))
 ```
 
-### `ppo.learn()` / `ppo.update()` — 策略梯度
+### `PPOEngine` — 实用级策略梯度
+
+`PPO` 保留为零依赖教学版；`PPOEngine` 增加线性 critic、GAE、minibatch 和 JSON checkpoint，接口兼容。
 
 ```python
-from nexus import PPO
+from nexus import PPOEngine
 
-ppo = PPO(n_actions=3, lr=0.2, epochs=4, seed=7)
-stats = ppo.learn(env, episodes=200, max_steps=1)  # env: reset()/step()
+engine = PPOEngine(
+    n_actions=3, lr=0.1, gamma=0.99, lam=0.95,
+    epochs=4, minibatch_size=32, seed=7,
+)
+stats = engine.learn(env, episodes=200, max_steps=1)  # env: reset()/step()
 
-# 图自己收集 transition 时，用在线接口：
-ppo.update([{"state": [1.0], "action": 2, "reward": 1.0}])
+# 图自己收集 transition（含 next_state / done）时：
+engine.update([{
+    "state": [1.0], "action": 2, "reward": 1.0,
+    "next_state": [0.0], "done": True,
+}])
+
+engine.save("policy.json")          # checkpoint
+engine = PPOEngine.load("policy.json")
 ```
+
+`stats` 包含 `updates`、`baseline`、`mean_return`、`mean_advantage`。Gymnasium 离散动作环境可用 `--env gym:<id>` 或 `GymEnvAdapter` 直接接入（需安装 `.[gym]`）。
 
 ### `VLARegistry` — VLA 后端适配器
 
@@ -149,6 +166,7 @@ python -m unittest discover -s tests
 python examples/quickstart.py
 python examples/pipeline.py
 nexus check
+nexus train --env toy --episodes 5 --steps 1
 ```
 
 GitHub Actions 在 Python 3.9–3.13 上自动跑同一套命令。
@@ -157,6 +175,7 @@ GitHub Actions 在 Python 3.9–3.13 上自动跑同一套命令。
 
 - [x] Graph Runtime（拓扑执行、校验、诊断、runtime 接口）
 - [x] `trainer.fit()` / `PPO.learn()` / `PPO.update()` 可运行
+- [x] `PPOEngine`：critic、GAE、minibatch、checkpoint、Gymnasium 适配
 - [x] VLA 注册表、插槽机制、后端状态目录
 - [x] CLI、CI、MIT 许可证、贡献指南、端到端管线
 - [ ] 用真实 VLA 后端替换插槽（需要模型权重 / 驱动）
