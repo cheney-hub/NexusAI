@@ -1,9 +1,9 @@
 # Implementation notes
 
 This file records the external sources consulted for the `0.5.0` usability
-pass and the concrete implementation decisions that followed. It is intended
-to keep the repository honest about what is implemented versus what is only
-an adapter slot.
+pass and the `0.6.0` WAM/scalability pass, plus the concrete implementation
+decisions that followed. It is intended to keep the repository honest about
+what is implemented versus what is only an adapter slot.
 
 ## Sources consulted (2026-11-29)
 
@@ -81,3 +81,72 @@ servers; NexusAI deliberately does not fake them.
 `pyproject.toml` now uses PEP 639 SPDX metadata (`license = "MIT"` plus
 `license-files`), declares project URLs, requires `setuptools>=77` at build
 time, and keeps Python 3.9–3.13 compatibility.
+
+## Sources consulted for 0.6.0 (2026-11-29)
+
+| Topic | Primary source | What we took from it |
+| --- | --- | --- |
+| OpenWAM | https://openwam.stanford.edu/ and https://github.com/OpenWAM/OpenWAM | Composable Mixture-of-Transformers programs: joint, video→action, action→video, decoupled, plus IDM/FDM views. Encoded as `WAMProgram` and `ComposedWAM`. |
+| DreamZero | https://arxiv.org/abs/2602.15922 | Joint video-action diffusion and cross-embodiment generalization justify keeping future and action branches explicit rather than hard-wiring one backbone. |
+| Efficient-WAM | https://arxiv.org/abs/2606.10040 | Compact future branch for low-latency chunk inference; motivates latent/fast mode and low-cost future heads. |
+| Faster-WAM | https://arxiv.org/abs/2608.02365 | Single-layer action expert and world-model-centric design; action experts are separate adapters. |
+| HiLo-WAM | https://arxiv.org/abs/2611.05023 | Sparse long-horizon + dense local streams and progressive inference; encoded as `progressive_steps` with `previous` forwarding. |
+| G0.7 | https://arxiv.org/abs/2611.31822 | Long context and a fast mode with short action chunks; motivates cached latents and `program="fast"`. |
+| WorldBridge / AG-WAM / VITA-WAM | https://arxiv.org/abs/2610.40748 , https://arxiv.org/abs/2611.32722 , https://arxiv.org/abs/2611.31195 | Separate video/action experts, attention guidance and deterministic action flow all reinforce the branch abstraction; no fake weights are bundled. |
+| Real-Time Chunking | https://www.pi.website/research/real_time_chunking | Overlapping chunks must be temporally blended while the next slow inference runs; implemented by `TemporalEnsembler`, `AsyncPrefetcher` and `RealtimePolicy`. |
+| RLinf (OSDI26) | https://www.usenix.org/system/files/osdi26-yu-chao.pdf and https://github.com/RLinf/RLinf | Unified actor/rollout/env workers and collocated/disaggregated/hybrid placement; implemented as an in-process worker pool hook (`ParallelRollout`) with an external-runtime injection point. |
+| LeRobot v0.7.0 | https://huggingface.co/blog/lerobot/lerobot-release-v070 | Remote inference, action chunks, FSDP/DCP scaling and WAM examples confirm that NexusAI should stay an adapter/runtime layer, not a bundled model stack. |
+| IsaacLab RL post-training | https://isaac-sim.github.io/IsaacLab/main/source/overview/reinforcement-learning/rl_examples.html | Action chunks across resets and YAML-configured PPO/GRPO/SAC; reinforces transition-format compatibility and chunk persistence. |
+
+## Decisions for 0.6.0
+
+### 1. WAM is an interface, not a bundled model
+
+`nexus.wam` defines `FuturePredictor`, `ActionExpert`, `WorldActionModel` and
+`ComposedWAM`. A backend can implement one or both branches and register a
+factory. The seven `WAMProgram` values make the interaction graph explicit:
+
+- `joint` / `video_then_action`: future conditions the action expert
+- `action_then_video`: action expert runs first, future is conditioned on it
+- `decoupled`: both branches run concurrently in two worker threads
+- `idm` / `fdm`: action-only or future-only paths
+- `fast`: cached latents skip the expensive future branch
+
+`progressive_steps=(2, 4)` forwards the coarse result as `previous` and passes
+`denoise_steps` to each pass. This is a control/interface-level implementation
+of hierarchical inference, not a diffusion solver.
+
+### 2. Real-time chunking is explicit
+
+`ActionChunk` from 0.5 remains unchanged for compatibility. New code can use
+`TemporalEnsembler` to blend overlapping numeric vectors element-wise (or
+select the highest-weight discrete action), `AsyncPrefetcher` to overlap slow
+model calls with execution, and `RealtimePolicy` to combine both. Only the
+standard library is used.
+
+### 3. Parallelism stays picklable-free by default
+
+`ClusterRuntime` uses a thread pool over `Graph.levels()`. This keeps existing
+`Node.step(inputs, ctx)` nodes, VLA clients and graph outputs valid without
+pickling. A truly distributed multi-node runtime can still be injected via
+`Graph.run(runtime=...)` because the new `execute_graph` hook is duck-typed.
+`ParallelRollout` mirrors RLinf's worker split at the learning layer and emits
+transition dicts that `PPOEngine.update()` already accepts.
+
+### 4. GRPO reuses the existing transition contract
+
+`GRPO` computes returns per trajectory, normalizes scores across a group, and
+uses the same clipped surrogate gradient shape as `PPO`. The KL term is the
+exact KL gradient of the current categorical policy against a pre-update
+snapshot, expressed through logits. It is zero by default when `beta=0` and is
+recorded in stats. This is a compact teaching/production-wiring version, not
+FSDP-scale distributed training.
+
+### 5. Capabilities and plugins are additive
+
+`BackendSpec` gained `capabilities` and `programs` fields after the existing
+fields. `supports()`, `wam_slots()` and `adapter_slots()` expose them to code
+and CLI. `nexus.plugins.discover()` handles Python 3.9's dict-style and 3.10+
+`select()` entry-point APIs; discovery is opt-in (`VLARegistry.discover_plugins()`
+or `WAMRegistry(load_plugins=True)`) so built-in registration stays
+deterministic.

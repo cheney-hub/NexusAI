@@ -4,6 +4,34 @@
 
 - (no unreleased changes)
 
+## 0.6.0
+
+- Add a composable WAM layer (`nexus.wam`): `FuturePredictor`, `ActionExpert`,
+  `ComposedWAM`, seven interaction programs (`joint`, `video_then_action`,
+  `action_then_video`, `decoupled`, `idm`, `fdm`, `fast`), structured
+  `WAMPrediction`, progressive coarse-to-refine denoising and cached-latent
+  fast inference. WAM backends remain adapter slots, not bundled weights.
+- Add real-time action chunk execution: `TemporalEnsembler` blends overlapping
+  chunks, `AsyncPrefetcher` runs inference in a worker thread, and
+  `RealtimePolicy` composes both.
+- Implement `ClusterRuntime`: independent graph levels now run concurrently in
+  a thread pool. Add `Graph.levels()` and an `execute_graph` runtime hook while
+  preserving synchronous `LocalRuntime` behavior.
+- Add `ParallelRollout` / `RolloutWorker` and a `RolloutBatch` that feeds
+  `PPOEngine.update()` unchanged.
+- Implement `GRPO` with group-relative advantages, clipped surrogate, KL
+  penalty, `learn()`, CLI and `nexus-grpo-v1` checkpoints.
+- Add capability-aware backend metadata (`capabilities`, `programs`), WAM
+  slots, `supports()` / `wam_slots()` / `adapter_slots()`, and opt-in plugin
+  discovery via the `nexus.vla` / `nexus.wam` entry-point groups.
+- Add `nexus wam`, `nexus plugins` and `nexus grpo` CLI commands; `nexus
+  backends` can filter by category and capability.
+- Add examples (`wam_composed.py`, `parallel_runtime.py`, `grpo_bandit.py`) and
+  tests covering WAM composition, chunking, async prefetch, parallel graph
+  execution, rollout workers, GRPO and plugin discovery.
+- Bump version to 0.6.0 and document the research-to-code decisions in
+  `docs/IMPLEMENTATION_NOTES.md`.
+
 ## 0.5.0
 
 - Support the native Gymnasium API: `(obs, info)` reset and 5-value step with

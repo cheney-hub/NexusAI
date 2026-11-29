@@ -1,2 +1,69 @@
 # RFC-0001 Architecture
-Stable core, plugins, graph runtime.
+
+Status: accepted, implemented incrementally in 0.1–0.6.
+
+## Summary
+
+Stable core, plugins, graph runtime. NexusAI is an adapter-and-orchestration
+layer: it must remain runnable with zero mandatory third-party dependencies
+while allowing heavyweight VLA/WAM models and distributed trainers to be
+connected through explicit interfaces.
+
+## Stable contracts
+
+These APIs are compatibility boundaries:
+
+- `Graph.add_node/connect/validate/describe/run`, with `run(inputs, ctx, runtime)`
+- `Node.step(inputs, ctx)` and `FunctionNode(fn)` calling `fn(**inputs)`
+- `LocalRuntime.execute(node, inputs, ctx)`
+- `VLAModel.infer`, `VLARegistry.register/load/list/is_slot`
+- `ActionChunk.next/len/bool/reset`
+- `PPO.learn/update`, `PPOEngine.update/save/load` and transition keys
+- `TARGET_BACKENDS` status values (`slot`, `planned`)
+
+## Extensions added in 0.6
+
+### WAM composition
+
+`nexus.wam` adds `FuturePredictor`, `ActionExpert`, `WorldActionModel`,
+`ComposedWAM`, `WAMPrediction` and seven `WAMProgram` names. The four VLA slots
+and five WAM slots stay slots: registration, not bundling, upgrades them.
+
+### Real-time chunking
+
+`TemporalEnsembler` blends overlapping chunks; `AsyncPrefetcher` runs slow
+inference ahead of execution; `RealtimePolicy` composes them. The 0.5
+`ActionChunk` semantics are unchanged.
+
+### Parallel execution
+
+`Graph.levels()` exposes dependency layers. A runtime may implement
+`execute_graph(graph, inputs, ctx, execute_node)`; `ClusterRuntime` uses a
+thread pool and preserves error wrapping via the supplied callback. Nodes and
+adapters therefore do not need to be picklable. This is an in-process scaling
+primitive, not a claim of multi-node distribution.
+
+### Learning hooks
+
+`GRPO` accepts the same transition mappings as `PPOEngine`, groups trajectories,
+computes group-relative advantages, applies a clipped surrogate with a KL
+penalty, and exposes `learn()`, `save()` and `load()`.
+`ParallelRollout`/`RolloutWorker` provide actor/rollout/env worker separation
+at the learning layer and emit flat transitions.
+
+### Plugins and capabilities
+
+`BackendSpec` gained defaulted `capabilities` and `programs` fields.
+`nexus.plugins` discovers `nexus.vla` and `nexus.wam` entry points across
+Python 3.9–3.13. Discovery is opt-in so default registries stay deterministic.
+
+## Non-goals
+
+- Bundling VLA/WAM weights, GPU kernels or robot drivers.
+- Replacing PyTorch/JAX/FSDP training at scale.
+- Changing the synchronous `Graph.run()` contract or breaking checkpoints v1/v2.
+
+## Verification
+
+Every accepted extension must be covered by `unittest`, exercised through the
+CLI or an example, and validated on Python 3.9–3.13 in CI.

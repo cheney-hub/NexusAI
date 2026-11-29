@@ -8,9 +8,10 @@ a backend usable inside a :class:`~nexus.core.graph.Graph`.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..backends import vla_slots
+from ..plugins import register_all
 
 Factory = Callable[..., "VLAModel"]
 BUILTIN_SLOTS = vla_slots()
@@ -20,9 +21,17 @@ class VLAModel:
     """Base interface returned by :meth:`VLARegistry.load`."""
 
     name = "model"
+    capabilities: Tuple[str, ...] = ()
 
     def infer(self, observation: Any) -> Any:
         raise NotImplementedError(f"{type(self).__name__}.infer() is not implemented")
+
+    def infer_chunk(self, observation: Any, **kwargs: Any) -> Any:
+        """Return an :class:`ActionChunk`; adapters may override for real chunks."""
+
+        from .adapters import ActionChunk
+
+        return ActionChunk([self.infer(observation, **kwargs)])
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(name={self.name!r})"
@@ -55,11 +64,14 @@ class AdapterSlot(VLAModel):
 class VLARegistry:
     """Name -> factory registry with decorator support."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, load_plugins: bool = False) -> None:
         self._factories: Dict[str, Factory] = {}
         self._slots = set(BUILTIN_SLOTS)
+        self.plugin_errors: List[str] = []
         for name in BUILTIN_SLOTS:
             self._factories[name] = self._slot_factory(name)
+        if load_plugins:
+            self.discover_plugins()
 
     @staticmethod
     def _slot_factory(name: str) -> Factory:
@@ -81,6 +93,18 @@ class VLARegistry:
             return implementation
 
         return decorate(factory) if factory is not None else decorate
+
+    def discover_plugins(self) -> Tuple[List[str], List[str]]:
+        """Register entry points from the ``nexus.vla`` group.
+
+        Discovery is opt-in so the built-in slot list stays deterministic.
+        Callers that want external adapters can use this explicitly, typically
+        from CLI tooling or application startup.
+        """
+
+        registered, errors = register_all(self.register, "nexus.vla")
+        self.plugin_errors.extend(errors)
+        return registered, errors
 
     def load(self, name: str, **kwargs: Any) -> VLAModel:
         """Build a model from the registered factory."""

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import defaultdict
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 from ..runtime.local import LocalRuntime
@@ -69,23 +69,34 @@ class Graph:
 
     def order(self) -> List[str]:
         """Return node names in dependency order; raise on cycles."""
+        return [name for level in self.levels() for name in level]
+
+    def levels(self) -> List[List[str]]:
+        """Group nodes that have no dependencies on each other.
+
+        A parallel runtime can execute every node in one level concurrently,
+        then wait for the whole level before starting the next one. External
+        inputs do not create dependencies, so they are available at level 0.
+        """
         indegree = {name: 0 for name in self.nodes}
         successors: Dict[str, List[str]] = defaultdict(list)
         for (src, dst), _ in self.edges.items():
-            if src in self.nodes:
+            if src in self.nodes and dst in self.nodes:
                 indegree[dst] += 1
                 successors[src].append(dst)
 
-        queue = deque(name for name, degree in indegree.items() if degree == 0)
-        result: List[str] = []
-        while queue:
-            name = queue.popleft()
-            result.append(name)
-            for child in successors[name]:
-                indegree[child] -= 1
-                if indegree[child] == 0:
-                    queue.append(child)
-        if len(result) != len(self.nodes):
+        current = [name for name in self.nodes if indegree[name] == 0]
+        result: List[List[str]] = []
+        while current:
+            result.append(list(current))
+            following: List[str] = []
+            for name in current:
+                for child in successors[name]:
+                    indegree[child] -= 1
+                    if indegree[child] == 0:
+                        following.append(child)
+            current = following
+        if sum(len(level) for level in result) != len(self.nodes):
             raise GraphValidationError("cycle detected in graph")
         return result
 
@@ -132,24 +143,48 @@ class Graph:
     ) -> Dict[str, Any]:
         """Run the graph and return ``{node_name: output}``.
 
-        ``runtime`` may be any object exposing ``execute(node, inputs, ctx)``.
+        ``runtime`` may expose ``execute(node, inputs, ctx)`` for sequential
+        execution or ``execute_graph(graph, inputs, ctx, execute_node)`` for
+        custom parallel scheduling.
         """
         supplied = dict(inputs or {})
         shared = {} if ctx is None else ctx
         executor = runtime or LocalRuntime()
 
         self.validate(supplied)
+        execute_graph = getattr(executor, "execute_graph", None)
+        if callable(execute_graph):
+            return execute_graph(
+                self,
+                supplied,
+                shared,
+                lambda name, node_inputs, context: self._execute_node(
+                    executor, name, node_inputs, context
+                ),
+            )
+
         order = self.order()
         outputs: Dict[str, Any] = dict(supplied)
         for name in order:
             node_inputs = {port: outputs[src] for src, port in self._incoming[name]}
-            try:
-                outputs[name] = executor.execute(self.nodes[name], node_inputs, shared)
-            except NexusError:
-                raise
-            except Exception as exc:
-                raise NodeExecutionError(f"node {name!r} failed: {exc}") from exc
+            outputs[name] = self._execute_node(executor, name, node_inputs, shared)
         return {name: outputs[name] for name in order}
+
+    def _execute_node(
+        self,
+        executor: Any,
+        name: str,
+        node_inputs: Dict[str, Any],
+        shared: Dict[str, Any],
+    ) -> Any:
+        """Execute one node with consistent error wrapping for all runtimes."""
+
+        try:
+            return executor.execute(self.nodes[name], node_inputs, shared)
+        except NexusError:
+            raise
+        except Exception as exc:
+            raise NodeExecutionError(f"node {name!r} failed: {exc}") from exc
 
     def __call__(self, inputs: Optional[Mapping[str, Any]] = None, **kwargs: Any) -> Dict[str, Any]:
         return self.run(inputs, **kwargs)

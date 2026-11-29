@@ -54,6 +54,7 @@ class HTTPVLAModel(VLAModel):
     """
 
     name = "http-vla"
+    capabilities = ("sync-infer", "http", "action-chunk")
 
     def __init__(
         self,

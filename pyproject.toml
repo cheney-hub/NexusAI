@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexusai"
-version = "0.5.0"
-description = "Runnable graph runtime with agent, learning and VLA adapters"
+version = "0.6.0"
+description = "Runnable graph runtime with agent, learning, VLA and WAM adapters"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "cheney-hub" }]
-keywords = ["agent", "robotics", "vla", "reinforcement-learning", "runtime"]
+keywords = ["agent", "robotics", "vla", "wam", "world-action-model", "reinforcement-learning", "runtime"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",

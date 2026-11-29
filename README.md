@@ -15,7 +15,7 @@ NexusAI is the runtime layer that connects:
 
 **Build Once. Train Anywhere. Deploy Everywhere.**
 
-> 当前版本 `0.5.0` 是**可运行、可安装、可验证的内核**：Graph Runtime、PPOEngine、原生 Gymnasium 接口、纯 Python MLP 策略、VLA HTTP 适配器和 CLI 已经落地。VLA 权重与机器人驱动仍由外部后端提供；状态表明确区分 `slot` 与 `planned`。
+> 当前版本 `0.6.0` 是**可运行、可安装、可验证的内核**：在 v0.5 的 Graph Runtime、PPOEngine、Gymnasium、MLP 与 VLA HTTP 基础上，新增可组合 WAM 接口、实时 action chunk 集成、并行 graph/runtime workers、GRPO 和插件发现。VLA/WAM 权重与机器人驱动仍由外部后端提供；状态表明确区分 `slot` 与 `planned`。
 
 文档：[RFC-0001](docs/rfc/RFC-0001-Architecture.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [实现说明与调研来源](docs/IMPLEMENTATION_NOTES.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)。零强制依赖，Python 3.9+，MIT 许可证。
 
@@ -44,6 +44,13 @@ nexus backends --json                    # JSON 输出，便于脚本消费
 nexus train --env toy --episodes 200 --steps 1 --out policy.json
 nexus train --env gym:CartPole-v1 --episodes 100 --steps 200
 nexus train --env toy --policy mlp --hidden 32 --hidden 16 --episodes 200
+nexus backends --category wam --json          # 只看 WAM 插槽与能力
+nexus backends --capability rtc --json        # 按能力过滤
+nexus wam --slots                             # WAM 适配器插槽
+nexus wam --list-programs                     # WAM 交互程序
+nexus wam --demo --program joint              # 零依赖组合 WAM smoke test
+nexus plugins                                 # 发现 nexus.vla / nexus.wam entry points
+nexus grpo --env toy --episodes 10 --group-size 4
 ```
 
 `--policy mlp` 使用零依赖的纯 Python 策略网络；默认 `linear` 保持向后兼容。`--no-normalize-advantage` 可关闭按 minibatch 的优势归一化。CLI 默认使用更适合连续控制调参的 `lr=0.01`、`epochs=10`、`value-lr=0.0005`、`ent-coef=0.01`，也可用同名参数覆盖。
@@ -60,11 +67,16 @@ CI 对应的是 `python -m nexus.cli check`、短 `train` smoke test，以及一
 | OpenVLA | VLA | `slot` | `VLARegistry.load("openvla")` |
 | π0 | VLA | `slot` | `VLARegistry.load("pi0")` |
 | NVIDIA GR00T | VLA | `slot` | `VLARegistry.load("gr00t")` |
-| RLinf | Training | `planned` | 待接入 |
+| OpenWAM | WAM | `slot` | `WAMRegistry.load("openwam")` |
+| Fast-WAM | WAM | `slot` | `WAMRegistry.load("fast-wam")` |
+| NVIDIA Cosmos 3 | WAM | `slot` | `WAMRegistry.load("cosmos3")` |
+| LaWAM | WAM | `slot` | `WAMRegistry.load("lawam")` |
+| Long-WAM | WAM | `slot` | `WAMRegistry.load("long-wam")` |
+| RLinf | Training | `planned` | 并行 runtime/worker 接口已落地，训练后端待接入 |
 | LeRobot | Robotics | `planned` | 待接入 |
 | IsaacLab | Simulation | `planned` | 待接入 |
 
-`slot` = 可发现、可加载的适配器插槽；未注册真实工厂时 `infer()` 会明确报错。它**不是**已经内置的模型权重。`planned` = 尚无接入代码。
+`slot` = 可发现、可加载的适配器插槽；未注册真实工厂时 `infer()` / `predict()` 会明确报错。它**不是**已经内置的模型权重。`planned` = 尚无后端接入代码。`BackendSpec.capabilities` / `.programs` 可被 CLI 与代码查询，例如 `supports("rtc")`、`wam_slots()`。
 
 ## 能跑的接口
 
@@ -174,6 +186,103 @@ python examples/openvla_http.py --endpoint http://127.0.0.1:8000/act \
   --instruction "pick up the fork" --unnorm-key bridge_orig
 ```
 
+### `ComposedWAM` — 可组合的世界-动作模型
+
+参考 OpenWAM 的 composable programs 与近期 WAM 研究，NexusAI 把未来预测分支和动作专家拆成两个接口，再用 `WAMProgram` 组合，而不是内置一个假装可用的大模型：
+
+```python
+from nexus import (
+    ComposedWAM, FunctionActionExpert, FunctionFuturePredictor,
+    WAMProgram, WAMRegistry,
+)
+
+future = FunctionFuturePredictor(
+    lambda obs, *, denoise_steps=None, previous=None, **kw: {
+        "frame": "refined" if previous else "coarse",
+        "latents": [1.0, 0.5],
+    }
+)
+action = FunctionActionExpert(
+    lambda obs, *, future=None, latents=None, **kw:
+        [[0.8, 0.2] if future is not None else [1.0, 0.0]]
+)
+model = ComposedWAM(future, action, progressive_steps=(2, 4))
+
+model.predict({"image": [[0]]}, program=WAMProgram.JOINT)
+model.predict({"image": [[0]]}, program=WAMProgram.VIDEO_THEN_ACTION)
+model.predict({"image": [[0]]}, program=WAMProgram.ACTION_THEN_VIDEO)
+model.predict({"image": [[0]]}, program=WAMProgram.DECOUPLED)
+model.predict({"image": [[0]]}, program=WAMProgram.IDM)   # 逆动力学：仅动作
+model.predict({"image": [[0]]}, program=WAMProgram.FDM)   # 正动力学：仅未来
+model.predict({"image": [[0]]}, program=WAMProgram.FAST)  # 使用缓存 latent 跳过未来生成
+
+wam = WAMRegistry()
+wam.list()   # ['cosmos3', 'fast-wam', 'lawam', 'long-wam', 'openwam']
+```
+
+`WAMPrediction` 同时返回 `actions` / `future` / `latents` / `metadata`。`progressive_steps` 实现由粗到细的Future refinement，`fast` 程序复用上一次的 latents。真实视频扩散 backbone 或动作专家需通过 `WAMRegistry.register()` 或 entry point 提供。
+
+### 实时 chunk：ensembling 与 async prefetch
+
+π0 RTC 类工作强调：慢模型预测下一个 chunk 时机器人仍需按控制频率行动。`TemporalEnsembler` 合并重叠 chunk，新 chunk 权重更高；`AsyncPrefetcher` 在后台线程执行下一次推理；`RealtimePolicy` 把两者包起来：
+
+```python
+from nexus import FunctionWAMModel, RealtimePolicy, TemporalEnsembler
+
+ensembler = TemporalEnsembler(decay=0.5)
+ensembler.add([[0.0, 0.0], [0.0, 0.0]])   # 旧预测
+ensembler.add([[1.0, 1.0], [1.0, 1.0]])   # 新预测
+action = ensembler.next()                 # 两个 chunk 的加权融合
+
+with RealtimePolicy(
+    FunctionWAMModel(lambda obs, **kw: [[1.0, 1.0], [1.0, 1.0]]),
+    prefetch=True,
+) as policy:
+    policy.prefetch({"image": next_observation})  # 在动作执行时预取
+    action = policy.act({"image": current_observation})
+```
+
+完整示例：`python examples/wam_composed.py`。
+
+### 扩展性：并行 Graph 与并行 rollout
+
+`ClusterRuntime`（也叫 `ThreadRuntime`）现在会按依赖层并发执行无依赖节点，而不是抛出 `NotImplementedError`；`ParallelRollout` 用多个环境 worker 收集可直接喂给 `PPOEngine.update()` 的 transition：
+
+```python
+from nexus import BanditEnv, ClusterRuntime, FunctionNode, Graph, ParallelRollout, PPOEngine
+
+graph = Graph("parallel")
+graph.add_node(FunctionNode(lambda: 1, name="left"))
+graph.add_node(FunctionNode(lambda: 2, name="right"))
+graph.add_node(FunctionNode(lambda left, right: left + right, name="sum"))
+graph.connect("left", "sum")
+graph.connect("right", "sum")
+print(graph.levels())                            # [['left', 'right'], ['sum']]
+print(graph.run(runtime=ClusterRuntime(workers=2)))
+
+policy = PPOEngine(n_actions=3, seed=7)
+batch = ParallelRollout(
+    lambda seed=None: BanditEnv(seed=seed), policy, workers=2, seed=7
+).collect(episodes=8, max_steps=1)
+print(batch.stats())
+```
+
+这是进程内线程池：VLA 客户端和节点无需可 pickle。真正的多机/多 GPU 分布式后端仍应作为外部 runtime 实现并注入 `graph.run(runtime=...)`。完整示例：`python examples/parallel_runtime.py`。
+
+### `GRPO` — 组相对策略优化
+
+`GRPO` 不再只是占位类。它用同一组 rollout 的回报做相对优势，保留 PPO 的 clipped surrogate，并加入相对更新前策略快照的 KL 惩罚；checkpoint 格式为 `nexus-grpo-v1`：
+
+```python
+from nexus import GRPO
+
+engine = GRPO(n_actions=3, group_size=4, lr=0.02, epochs=2, seed=7)
+stats = engine.learn(env, episodes=20, max_steps=20)
+engine.save("grpo.json")
+```
+
+`nexus grpo --env toy ...` 和 `python examples/grpo_bandit.py` 可直接运行。该实现是零依赖教学/接线版本，不是大规模分布式 GRPO 训练器。
+
 ## 端到端管线
 
 `examples/pipeline.py` 用一个图串起 reset → VLA policy → env step → PPO update：
@@ -211,6 +320,11 @@ python examples/pipeline.py
 nexus check
 nexus train --env toy --episodes 5 --steps 1
 python examples/gym_ppo.py --episodes 5 --steps 20   # 需 .[gym]
+python examples/wam_composed.py
+python examples/parallel_runtime.py
+python examples/grpo_bandit.py
+nexus wam --demo --program joint
+nexus grpo --episodes 3 --steps 1
 ```
 
 GitHub Actions 在 Python 3.9–3.13 上运行单元测试、CLI、示例，并单独验证 packaging 与 Gymnasium 环境。
@@ -227,6 +341,12 @@ GitHub Actions 在 Python 3.9–3.13 上运行单元测试、CLI、示例，并�
 - [OpenVLA deployment server](https://github.com/openvla/openvla/blob/main/vla-scripts/deploy.py)
 - [openpi remote inference](https://github.com/Physical-Intelligence/openpi/blob/main/docs/remote_inference.md)
 - [NVIDIA Isaac GR00T policy docs](https://github.com/NVIDIA/Isaac-GR00T/blob/main/getting_started/policy.md)
+- [OpenWAM: composable world-action models](https://openwam.stanford.edu/)
+- [Real-Time Action Chunking](https://www.pi.website/research/real_time_chunking)
+- [RLinf: unified RL infrastructure for VLA](https://rlinf-vla.github.io/)
+- [LeRobot v0.7.0](https://huggingface.co/blog/lerobot/lerobot-release-v070)
+- [IsaacLab RL post-training](https://isaac-sim.github.io/IsaacLab/main/source/overview/reinforcement-learning/rl_examples.html)
+- WAM papers: DreamZero (2602.15922), Efficient-WAM (2606.10040), Faster-WAM (2608.02365), HiLo-WAM (2611.05023), G0.7 (2611.31822)
 
 ## 路线图
 
@@ -236,10 +356,14 @@ GitHub Actions 在 Python 3.9–3.13 上运行单元测试、CLI、示例，并�
 - [x] 原生 Gymnasium 5 元组与终止/截断区分
 - [x] VLA 注册表、插槽机制、HTTP 适配器、action chunk
 - [x] CLI、CI（3.9–3.13）、packaging 验证、MIT 许可证、端到端管线
-- [ ] 用真实 VLA 后端权重/驱动替换插槽（需要上游模型与硬件）
-- [ ] 接入 RLinf / LeRobot / IsaacLab
-- [ ] `ClusterRuntime` 真实并行执行（对应 Build Once / Train Anywhere）
-- [ ] `GRPO` 实现
+- [x] 可组合 WAM 接口：future/latent、action expert、7 种交互程序与渐进式 refinement
+- [x] 实时 chunk：temporal ensembling、async prefetch、`RealtimePolicy`
+- [x] `ClusterRuntime` 线程级并行 + `ParallelRollout` worker 池
+- [x] `GRPO` 零依赖实现与 CLI / checkpoint
+- [x] entry point 插件发现与能力感知后端目录
+- [ ] 用真实 VLA/WAM 后端权重/驱动替换插槽（需要上游模型与硬件）
+- [ ] 接入 RLinf / LeRobot / IsaacLab 的真实训练后端
+- [ ] 多进程 / 多机 GPU runtime（当前为线程级并行，可注入外部 runtime）
 - [ ] Agent / Robot 与图运行时的深度集成（对应 Deploy Everywhere）
 
 ## License
