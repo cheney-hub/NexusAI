@@ -4,6 +4,24 @@
 
 - (no unreleased changes)
 
+## 0.8.1
+
+- Add the `Goal` layer above `Task`: multi-task success criteria
+  (`GoalSuccess.all/any/quorum/custom`) and task-level DAG scheduling via
+  `Bind` edges. Like every v0.8 role, a Goal compiles to the same `Graph` and
+  runs through the existing runtime.
+- Add `Goal.sequence()` / `Goal.parallel()` convenience constructors,
+  `GoalResult` with per-task results, nested `SessionScope` paths
+  (`robot/goal/attempt-N/task`), goal-level checkpoint cursor and resume, and
+  `promote_goal(strict=True)` with the same safety guards as `promote_task()`.
+- Add capability negotiation before goal execution and safe handling of
+  individual task failures: ANY/QUORUM goals can succeed even when some tasks
+  fail, because failures are captured as `TaskResult` values rather than
+  aborting the graph.
+- Add `python -m nexus.cli goal [--describe]`, `examples/goal_dag.py` and
+  `tests/test_v08_goal.py`. Extend CI to run the new example and CLI command.
+  Bump version to 0.8.1.
+
 ## 0.8.0
 
 - Add an optional, stdlib-only semantic plan layer: `Contract`, `FieldSpec`,

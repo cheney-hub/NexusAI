@@ -18,6 +18,8 @@ from .plan import (
     Behavior,
     Contract,
     FunctionInstruction,
+    Goal,
+    GoalSuccess,
     Task,
 )
 from .vla.registry import VLARegistry
@@ -232,6 +234,38 @@ def cmd_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def _demo_goal():
+    contract = Contract(
+        "cli-goal", inputs={"value": "int"}, outputs={"value": "int"}
+    )
+
+    def make_task(name, fn):
+        step = FunctionInstruction(fn, contract=contract, name=name)
+        return Task(name, contract, Behavior.sequence(name, (step,), contract=contract))
+
+    goal = Goal.parallel(
+        "cli-goal",
+        contract,
+        (
+            make_task("inc", lambda value: {"value": value + 1}),
+            make_task("double", lambda value: {"value": value * 2}),
+        ),
+        success=GoalSuccess.all(),
+    )
+    compiled = goal.compile()
+    result = goal.run(1, session="cli-goal-demo")
+    return {"description": compiled.describe(), "result": result.to_dict()}
+
+
+def cmd_goal(args: argparse.Namespace) -> int:
+    payload = _demo_goal()
+    if args.describe:
+        print(json.dumps(payload["description"], indent=2, ensure_ascii=False))
+    else:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="nexus", description="NexusAI runtime utilities"
@@ -263,6 +297,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     plan = subparsers.add_parser("plan", help="inspect the v0.8 semantic plan layer")
     plan.add_argument(
+        "--describe", action="store_true", help="only print the compiled graph description"
+    )
+
+    goal = subparsers.add_parser("goal", help="inspect the v0.8.1 goal layer")
+    goal.add_argument(
         "--describe", action="store_true", help="only print the compiled graph description"
     )
 
@@ -313,6 +352,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "wam": cmd_wam,
         "plugins": cmd_plugins,
         "plan": cmd_plan,
+        "goal": cmd_goal,
         "grpo": cmd_grpo,
         "train": cmd_train,
     }

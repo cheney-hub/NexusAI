@@ -59,6 +59,9 @@ from .plan import (
     Edge,
     ExecutionPolicy,
     FunctionInstruction,
+    Goal,
+    GoalResult,
+    GoalSuccess,
     Instruction,
     InstructionNode,
     JoinPolicy,
@@ -69,6 +72,7 @@ from .plan import (
     TaskResult,
     model_as_instruction,
     node_as_instruction,
+    promote_goal,
     promote_task,
     wam_as_instruction,
 )
@@ -106,7 +110,7 @@ from .wam import (
     WorldActionModel,
 )
 
-__version__ = "0.8.0"
+__version__ = "0.8.1"
 
 ThreadRuntime = ClusterRuntime
 
@@ -146,6 +150,9 @@ __all__ = [
     "FunctionNode",
     "FunctionVLAModel",
     "FunctionWAMModel",
+    "Goal",
+    "GoalResult",
+    "GoalSuccess",
     "GRPO",
     "Graph",
     "GraphValidationError",
@@ -208,6 +215,7 @@ __all__ = [
     "negotiate",
     "node_as_instruction",
     "normalize_session",
+    "promote_goal",
     "promote_task",
     "register_migration",
     "registry",

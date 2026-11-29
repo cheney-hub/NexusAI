@@ -269,3 +269,43 @@ yet. The P0 API is deliberately narrow enough to verify end to end.
 them to `gzip.open()`, which failed on Windows. It now opens a binary temporary
 file for compressed checkpoints. Existing plain JSON checkpoints are unchanged.
 
+## Decisions for 0.8.1
+
+### 1. Goal is a role, not a scheduler
+
+`Goal` compiles to the same `Graph` as every other v0.8 role. Its nodes are
+`_TaskNode` wrappers that call `Task.run()`, plus a `_GoalJoinNode` that applies
+the success policy. There is no new event loop, thread pool or workflow engine;
+the existing runtime and injected runtime protocol are unchanged.
+
+### 2. Task failure is data, not a graph error
+
+`_TaskNode` catches task exceptions and turns them into `TaskResult(ok=False)`.
+This is what makes `any` and `quorum` policies meaningful: one failed task does
+not abort the whole graph before the join node can evaluate the rest. An `all`
+goal still reports failure because the join node sees the failed result.
+
+### 3. Task-to-task edges project the business value
+
+A task node emits a `TaskResult`, but downstream tasks are typed against their
+`Contract` and need the business `value`. `Goal.compile()` inserts a small
+`_task_value` projector node on each task-to-task edge. Edges into the join
+node are left unwrapped so the join can inspect every result.
+
+### 4. QUORUM yes, RACE no
+
+`GoalSuccess.quorum(k)` is supported and verified. `RACE` is deliberately not
+offered: the current thread-pool runtime cannot cancel an already-running node,
+so a "first success wins" policy would falsely imply preemption. Adding RACE
+would require explicit cancellation tokens and resource ownership semantics,
+which belong to a later release together with saga compensation.
+
+### 5. Nested session paths and goal checkpoints
+
+Goal runs use `SessionScope.root(...).child(goal_name).child("attempt-N")`;
+each child task appends its own name. Goal checkpoints carry the goal digest,
+task-level cursor, `TaskResult` outputs, state and effects. Retry/replay policy
+is excluded from the digest, so switching `replay` modes keeps existing
+checkpoints valid. `promote_goal(strict=True)` reuses the task promotion
+guards and also scans every member task for unguarded effects.
+

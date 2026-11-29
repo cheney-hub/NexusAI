@@ -15,7 +15,7 @@ NexusAI is the runtime layer that connects:
 
 **Build Once. Train Anywhere. Deploy Everywhere.**
 
-> 当前版本 `0.8.0` 是**可运行、可安装、可验证的内核**：在 v0.7 的状态/chunk/能力/checkpoint 契约之上，新增可选的语义计划层：`Instruction → Action → Behavior → Task → Instruction` 的递归组合，编译到同一个 Graph Runtime。语义分层、执行扁平化；全部为增量 API，v0.5/v0.6/v0.7 调用保持不变。VLA/WAM 权重与机器人驱动仍由外部后端提供；状态表明确区分 `slot` 与 `planned`。
+> 当前版本 `0.8.1` 是**可运行、可安装、可验证的内核**：在 v0.7 的状态/chunk/能力/checkpoint 契约之上，新增可选的语义计划层：`Instruction → Action → Behavior → Task → Goal → Instruction` 的递归组合，编译到同一个 Graph Runtime。Goal 支持多任务成功判定与任务级 DAG 调度。语义分层、执行扁平化；全部为增量 API，v0.5/v0.6/v0.7 调用保持不变。VLA/WAM 权重与机器人驱动仍由外部后端提供；状态表明确区分 `slot` 与 `planned`。
 
 文档：[RFC-0001](docs/rfc/RFC-0001-Architecture.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [实现说明与调研来源](docs/IMPLEMENTATION_NOTES.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)。零强制依赖，Python 3.9+，MIT 许可证。
 
@@ -51,6 +51,7 @@ nexus wam --list-programs                     # WAM 交互程序
 nexus wam --demo --program joint              # 零依赖组合 WAM smoke test
 nexus plugins                                 # 发现 nexus.vla / nexus.wam entry points
 nexus plan --describe                          # 编译 v0.8 语义计划并输出图描述
+nexus goal --describe                          # 编译 v0.8.1 多任务 Goal 并输出图描述
 nexus grpo --env toy --episodes 10 --group-size 4
 ```
 
@@ -302,6 +303,43 @@ instruction = promote_task(task, strict=True)  # 契约闭合后才允许提升�
 
 完整示例：`python examples/plan_task.py`。
 
+### v0.8.1：Goal 多任务调度
+
+`Goal` 位于 `Task` 之上，把多个任务组织成任务级 DAG，并用成功策略判定整体成败；它同样编译到 `Graph`，不是第二套调度器。
+
+```python
+from nexus import Behavior, Contract, FunctionInstruction, Goal, GoalSuccess, Task
+
+contract = Contract("pick", inputs={"value": "int"}, outputs={"value": "int"})
+
+def make_task(name, fn):
+    step = FunctionInstruction(fn, contract=contract, name=name)
+    return Task(name, contract, Behavior.sequence(name, (step,), contract=contract))
+
+sense = make_task("sense", lambda v: {"value": v + 1})
+act = make_task("act", lambda v: {"value": v * 2})
+
+# 串行 DAG: sense -> act
+goal = Goal.sequence("pick", contract, (sense, act))
+result = goal.run(1, session="robot-left")  # ok=True, results 含每个 TaskResult
+
+# 并行 QUORUM：三个任务中至少两个成功即可
+parallel = Goal.parallel(
+    "quorum", contract, (sense, act, make_task("neg", lambda v: {"value": -v})),
+    success=GoalSuccess.quorum(2),
+)
+```
+
+关键约束：
+
+- 成功策略支持 `all` / `any` / `quorum(k)` / `when(predicate)`。单个任务失败会被捕获为 `TaskResult(ok=False)`，`any`/`quorum` 可据此从其余任务成功。
+- 任务级 `Bind` 边形成 DAG；下游任务收到上游的业务值（自动解包 `TaskResult`），join 节点仍持有完整结果。
+- session 路径按层级展开为 `robot-left/pick/attempt-1/sense`，状态与 checkpoint 天然隔离。Goal checkpoint 记录任务级 cursor，恢复时跳过已完成节点。
+- `promote_goal(strict=True)` 复用 `promote_task` 的安全守卫，契约闭合的 Goal 可作为 Instruction 再次组合。
+- RACE 因线程 runtime 无法取消在途节点而**不提供**；saga 补偿仍在 P1 范围外。
+
+完整示例：`python examples/goal_dag.py`，CLI：`python -m nexus.cli goal --describe`。
+
 ### 扩展性：并行 Graph 与并行 rollout
 
 `ClusterRuntime`（也叫 `ThreadRuntime`）现在会按依赖层并发执行无依赖节点，而不是抛出 `NotImplementedError`；`ParallelRollout` 用多个环境 worker 收集可直接喂给 `PPOEngine.update()` 的 transition：
@@ -425,7 +463,8 @@ GitHub Actions 在 Python 3.9–3.13 上运行单元测试、CLI、示例，并�
 - [x] 原子、可迁移 checkpoint：RNG、步数/回合计数与旧格式兼容
 - [x] 语义计划层：`Contract` / `Instruction` / `Action` / `Behavior` / `Task` / `promote_task`
 - [x] 编译到 Graph：显式绑定、并行 join、能力协商、层级 session 与 Task 边界恢复
-- [ ] `Goal` 多任务成功判定与任务级 DAG 调度（v0.8.1 P1）
+- [x] Goal 多任务成功判定（all/any/quorum/custom）与任务级 DAG 调度（v0.8.1 P1）
+- [ ] saga 补偿与分布式事务（需要显式取消与资源所有权语义）
 - [ ] 用真实 VLA/WAM 后端权重/驱动替换插槽（需要上游模型与硬件）
 - [ ] 接入 RLinf / LeRobot / IsaacLab 的真实训练后端
 - [ ] 多进程 / 多机 GPU runtime（当前为线程级并行，可注入外部 runtime）

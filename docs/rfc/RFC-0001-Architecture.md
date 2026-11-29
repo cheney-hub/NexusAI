@@ -1,6 +1,6 @@
 # RFC-0001 Architecture
 
-Status: accepted, implemented incrementally in 0.1–0.8.
+Status: accepted, implemented incrementally in 0.1–0.8.1.
 
 ## Summary
 
@@ -105,20 +105,38 @@ or mandatory dependency is introduced.
 
 ### Safe resume boundary
 
-Checkpoints are written only at Task boundaries. They contain the plan digest,
-completed node names, JSON-safe outputs, session state and effects. Replay
-skips completed nodes; resuming unguarded physical side effects is rejected.
-Retry/replay policy is deliberately excluded from the digest so switching
-replay modes does not invalidate a checkpoint.
+Checkpoints are written at Task and Goal boundaries. They contain the plan
+digest, completed node names, JSON-safe outputs, session state and effects.
+Replay skips completed nodes; resuming unguarded physical side effects is
+rejected. Retry/replay policy is deliberately excluded from the digest so
+switching replay modes does not invalidate a checkpoint.
+
+## Extensions added in 0.8.1
+
+### Goal-level coordination
+
+`nexus.plan.Goal` coordinates multiple `Task` objects with a task-level DAG and
+a success policy (`all` / `any` / `quorum(k)` / custom predicate). It compiles
+to the same `Graph`: task nodes call `Task.run()`, a join node evaluates the
+success policy, and task-to-task edges project the business value out of a
+`TaskResult`. Individual task failures are captured as results rather than
+aborting the graph, which makes `any` and `quorum` meaningful.
+
+### Nested scope and recursion
+
+Goal sessions nest as `root/goal/attempt-N/task`, isolating task state and
+checkpoints. `promote_goal(strict=True)` lifts a Goal to an `Instruction` when
+its contract and all member task effects are guarded, closing the
+`Instruction → Action → Behavior → Task → Goal → Instruction` recursion.
+Goal checkpoints store a task-level cursor and replay safely.
 
 ## Non-goals
 
 - Bundling VLA/WAM weights, GPU kernels or robot drivers.
 - Replacing PyTorch/JAX/FSDP training at scale.
 - Changing the synchronous `Graph.run()` contract or breaking checkpoints v1/v2.
-- Adding Goal-level scheduling, saga compensation or distributed transactions
-  to the 0.8 P0 plan layer; these need explicit cancellation and resource
-  ownership semantics first.
+- saga compensation, distributed transactions and RACE joins: these need
+  explicit cancellation and resource ownership semantics first.
 
 ## Verification
 
