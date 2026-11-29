@@ -1,5 +1,6 @@
-"""Vision-Language-Action backend registry."""
+"""Vision-Language-Action backend registry and practical adapters."""
 
+from .adapters import ActionChunk, HTTPVLAModel
 from .registry import (
     AdapterSlot,
     BUILTIN_SLOTS,
@@ -10,9 +11,11 @@ from .registry import (
 )
 
 __all__ = [
+    "ActionChunk",
     "AdapterSlot",
     "BUILTIN_SLOTS",
     "FunctionVLAModel",
+    "HTTPVLAModel",
     "VLAModel",
     "VLARegistry",
     "registry",

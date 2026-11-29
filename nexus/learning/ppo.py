@@ -1,4 +1,11 @@
-"""A compact, dependency-free PPO for small discrete action spaces."""
+"""A compact, dependency-free PPO for small discrete action spaces.
+
+Both the legacy Gym-style API and the modern Gymnasium API are accepted:
+
+* ``reset()`` may return ``obs`` or ``(obs, info)``
+* ``step(action)`` may return 3, 4 or 5 values; a 5-value result is treated as
+  ``(obs, reward, terminated, truncated, info)``
+"""
 
 from __future__ import annotations
 
@@ -9,13 +16,44 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 Transition = Tuple[Tuple[float, ...], int, float, float]
 
 
-class PPO:
-    """Clipped surrogate policy gradient with a linear softmax policy.
+def unpack_reset(result: Any) -> Tuple[Any, Dict[str, Any]]:
+    """Normalise ``reset()`` output to ``(observation, info)``."""
+    if isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], Mapping):
+        return result[0], dict(result[1])
+    return result, {}
 
-    The environment follows the Gym-style API: ``reset()`` returns an
-    observation and ``step(action)`` returns
-    ``(next_observation, reward, done, info)`` (``info`` may be omitted).
+
+def unpack_step(outcome: Sequence[Any]) -> Tuple[Any, float, bool, Dict[str, Any], bool, bool]:
+    """Normalise ``step()`` output.
+
+    Returns ``(observation, reward, episode_done, info, terminated, truncated)``.
+    Only a natural ``terminated`` stops value bootstrapping; ``truncated`` ends
+    the episode but still represents a state with future value.
     """
+    if len(outcome) == 5:
+        observation, reward, terminated, truncated, info = outcome
+        terminated, truncated = bool(terminated), bool(truncated)
+        return (
+            observation,
+            float(reward),
+            terminated or truncated,
+            dict(info or {}),
+            terminated,
+            truncated,
+        )
+    if len(outcome) == 4:
+        observation, reward, done, info = outcome
+        done = bool(done)
+        return observation, float(reward), done, dict(info or {}), done, False
+    if len(outcome) == 3:
+        observation, reward, done = outcome
+        done = bool(done)
+        return observation, float(reward), done, {}, done, False
+    raise ValueError(f"step() must return 3, 4 or 5 values, got {len(outcome)}")
+
+
+class PPO:
+    """Clipped surrogate policy gradient with a linear softmax policy."""
 
     def __init__(
         self,
@@ -60,10 +98,7 @@ class PPO:
             sum(w * value for w, value in zip(row, state))
             for row in self.weights or []
         ]
-        peak = max(scores)
-        exponentials = [math.exp(score - peak) for score in scores]
-        total = sum(exponentials)
-        return [value / total for value in exponentials]
+        return softmax(scores)
 
     def act(self, state: Sequence[float], greedy: bool = False) -> int:
         """Sample an action, or take the highest-probability one."""
@@ -114,28 +149,40 @@ class PPO:
 
         episode_rewards: List[float] = []
         updates = 0
+        truncated_total = 0
         last_stats: Dict[str, Any] = {}
         for _ in range(episodes):
-            state = env.reset()
+            state, _ = unpack_reset(env.reset())
             experiences: List[Dict[str, Any]] = []
             total_reward = 0.0
-            for _ in range(max_steps):
+            for step_index in range(max_steps):
                 action = self.act(state)
-                outcome = env.step(action)
-                if len(outcome) == 4:
-                    next_state, reward, done, _ = outcome
-                else:
-                    next_state, reward, done = outcome
-                experiences.append(
-                    {"state": state, "action": action, "reward": float(reward)}
+                next_state, reward, episode_done, _, terminated, truncated = unpack_step(
+                    env.step(action)
                 )
-                total_reward += float(reward)
+                # Reaching our own step budget is a truncation, not a terminal state.
+                if step_index == max_steps - 1 and not episode_done:
+                    truncated = True
+                experiences.append(
+                    {
+                        "state": state,
+                        "action": action,
+                        "reward": reward,
+                        "next_state": next_state,
+                        # Only natural termination removes future value.
+                        "done": terminated,
+                        "terminated": terminated,
+                        "truncated": truncated,
+                    }
+                )
+                total_reward += reward
                 state = next_state
-                if done:
+                if episode_done:
                     break
 
             last_stats = self.update(experiences)
             updates += last_stats["updates"]
+            truncated_total += int(last_stats.get("truncated", 0))
             episode_rewards.append(total_reward)
 
         tail = episode_rewards[-min(10, len(episode_rewards)) :]
@@ -144,7 +191,12 @@ class PPO:
             "mean_reward": sum(tail) / len(tail),
             "best_reward": max(episode_rewards),
             "updates": updates,
-            **{key: value for key, value in last_stats.items() if key != "updates"},
+            "truncated": truncated_total,
+            **{
+                key: value
+                for key, value in last_stats.items()
+                if key not in ("updates", "truncated")
+            },
         }
 
     def _discounted_returns(self, transitions: List[Transition]) -> List[float]:
@@ -164,7 +216,6 @@ class PPO:
                 probabilities = self.probs(state)
                 current = probabilities[action]
                 ratio = current / old_probability if old_probability > 1e-12 else 1.0
-                clipped = min(max(ratio, 1 - self.clip), 1 + self.clip)
                 if (advantage >= 0 and ratio > 1 + self.clip) or (
                     advantage < 0 and ratio < 1 - self.clip
                 ):
@@ -177,3 +228,11 @@ class PPO:
                         self.weights[candidate][index] += self.lr * gradient * value
                 applied += 1
         return applied
+
+
+def softmax(scores: Sequence[float]) -> List[float]:
+    """Numerically stable softmax."""
+    peak = max(scores)
+    exponentials = [math.exp(score - peak) for score in scores]
+    total = sum(exponentials)
+    return [value / total for value in exponentials]

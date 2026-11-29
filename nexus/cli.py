@@ -40,7 +40,7 @@ def cmd_backends(args: argparse.Namespace) -> int:
             }
         )
     if args.json:
-        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        print(json.dumps(rows, ensure_ascii=True, indent=2))
     else:
         width = max(len(row["backend"]) for row in rows)
         for row in rows:
@@ -73,12 +73,20 @@ def cmd_train(args: argparse.Namespace) -> int:
         print(f"nexus train: {exc}")
         return 2
 
+    if args.policy == "mlp":
+        hidden_sizes = tuple(args.hidden) or (32,)
+    else:
+        hidden_sizes = ()
     engine = PPOEngine(
         n_actions=n_actions,
         lr=args.lr,
         gamma=args.gamma,
         epochs=args.epochs,
         minibatch_size=args.minibatch,
+        value_lr=args.value_lr,
+        normalize_advantage=not args.no_normalize_advantage,
+        ent_coef=args.ent_coef,
+        hidden_sizes=hidden_sizes,
         seed=args.seed,
     )
     stats = engine.learn(env, episodes=args.episodes, max_steps=args.steps)
@@ -106,10 +114,25 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--env", default="toy", help="'toy' or 'gym:<environment-id>'")
     train.add_argument("--episodes", type=int, default=200)
     train.add_argument("--steps", type=int, default=20)
-    train.add_argument("--lr", type=float, default=0.1)
+    train.add_argument("--lr", type=float, default=0.01)
     train.add_argument("--gamma", type=float, default=0.99)
-    train.add_argument("--epochs", type=int, default=4)
+    train.add_argument("--epochs", type=int, default=10)
+    train.add_argument("--value-lr", type=float, default=0.0005)
+    train.add_argument("--ent-coef", type=float, default=0.01)
     train.add_argument("--minibatch", type=int, default=0, help="0 = full batch")
+    train.add_argument("--policy", choices=("linear", "mlp"), default="linear")
+    train.add_argument(
+        "--hidden",
+        type=int,
+        action="append",
+        default=[],
+        help="hidden units per layer; repeat for multiple layers (used with --policy mlp)",
+    )
+    train.add_argument(
+        "--no-normalize-advantage",
+        action="store_true",
+        help="disable per-minibatch advantage normalization",
+    )
     train.add_argument("--seed", type=int, default=None)
     train.add_argument("--out", default=None, help="JSON checkpoint path")
     return parser

@@ -2,7 +2,22 @@
 
 ## Unreleased
 
-- Pin CI to `ubuntu-24.04` so Python 3.9 remains available; update Actions to `checkout@v7` and `setup-python@v7`.
+- (no unreleased changes)
+
+## 0.5.0
+
+- Support the native Gymnasium API: `(obs, info)` reset and 5-value step with
+  separate `terminated` / `truncated` handling during GAE bootstrapping.
+- Add per-minibatch advantage normalization, entropy bonus and richer training
+  stats to `PPOEngine`; checkpoints are now v2 and can still read v1 files.
+- Add a zero-dependency `MLPPolicy` (`PPOEngine(..., hidden_sizes=(32,))` and
+  `nexus train --policy mlp`).
+- Add `HTTPVLAModel` and `ActionChunk` for real REST VLA services, plus an
+  OpenVLA HTTP example.
+- Modernise packaging metadata to PEP 639 / SPDX and add project URLs.
+- Add implementation notes with the primary sources behind these choices.
+- Pin CI to `ubuntu-24.04` so Python 3.9 remains available; update Actions to
+  `checkout@v7` and `setup-python@v7`.
 
 ## 0.4.0
 

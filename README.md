@@ -15,9 +15,9 @@ NexusAI is the runtime layer that connects:
 
 **Build Once. Train Anywhere. Deploy Everywhere.**
 
-> 当前版本 `0.4.0` 是**可运行的内核**：Graph Runtime + 实用级 PPOEngine 已经落地，但 VLA 后端仍是适配器插槽。上面是目标定位；下面的状态表说明每个后端名字落地到什么程度。`slot` = 可发现、可加载的适配器插槽（未注册真实工厂时 `infer()` 会明确报错）；`planned` = 尚未接入。不要把这张表读成“七个后端全部可用”。
+> 当前版本 `0.5.0` 是**可运行、可安装、可验证的内核**：Graph Runtime、PPOEngine、原生 Gymnasium 接口、纯 Python MLP 策略、VLA HTTP 适配器和 CLI 已经落地。VLA 权重与机器人驱动仍由外部后端提供；状态表明确区分 `slot` 与 `planned`。
 
-文档：[RFC-0001](docs/rfc/RFC-0001-Architecture.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)。零强制依赖，Python 3.9+，MIT 许可证。
+文档：[RFC-0001](docs/rfc/RFC-0001-Architecture.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [实现说明与调研来源](docs/IMPLEMENTATION_NOTES.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)。零强制依赖，Python 3.9+，MIT 许可证。
 
 ## Install
 
@@ -37,15 +37,18 @@ python -m pip install -e ".[gym]"
 安装后获得 `nexus` 命令：
 
 ```bash
-nexus check                 # 安装自检：验证图并跑一个 smoke graph
-nexus describe              # 打印示例图的结构（JSON）
-nexus backends              # 列出后端状态
-nexus backends --json       # JSON 输出，便于脚本消费
+nexus check                              # 安装自检：验证图并跑一个 smoke graph
+nexus describe                           # 打印示例图的结构（JSON）
+nexus backends                           # 列出后端状态
+nexus backends --json                    # JSON 输出，便于脚本消费
 nexus train --env toy --episodes 200 --steps 1 --out policy.json
-nexus train --env gym:CartPole-v1 --episodes 200 --steps 200
+nexus train --env gym:CartPole-v1 --episodes 100 --steps 200
+nexus train --env toy --policy mlp --hidden 32 --hidden 16 --episodes 200
 ```
 
-CI 里对应的是 `python -m nexus.cli check` 和一个短 `train` smoke test。
+`--policy mlp` 使用零依赖的纯 Python 策略网络；默认 `linear` 保持向后兼容。`--no-normalize-advantage` 可关闭按 minibatch 的优势归一化。CLI 默认使用更适合连续控制调参的 `lr=0.01`、`epochs=10`、`value-lr=0.0005`、`ent-coef=0.01`，也可用同名参数覆盖。
+
+CI 对应的是 `python -m nexus.cli check`、短 `train` smoke test，以及一个 Gymnasium 训练 job。
 
 ## Backend status
 
@@ -60,6 +63,8 @@ CI 里对应的是 `python -m nexus.cli check` 和一个短 `train` smoke test�
 | RLinf | Training | `planned` | 待接入 |
 | LeRobot | Robotics | `planned` | 待接入 |
 | IsaacLab | Simulation | `planned` | 待接入 |
+
+`slot` = 可发现、可加载的适配器插槽；未注册真实工厂时 `infer()` 会明确报错。它**不是**已经内置的模型权重。`planned` = 尚无接入代码。
 
 ## 能跑的接口
 
@@ -93,42 +98,80 @@ print(trainer.predict([5]))
 
 ### `PPOEngine` — 实用级策略梯度
 
-`PPO` 保留为零依赖教学版；`PPOEngine` 增加线性 critic、GAE、minibatch 和 JSON checkpoint，接口兼容。
+`PPO` 保留为零依赖教学版；`PPOEngine` 增加 critic、GAE、按 minibatch 的优势归一化、熵正则、可选 MLP、原生 Gymnasium 语义和 JSON checkpoint。
 
 ```python
 from nexus import PPOEngine
 
 engine = PPOEngine(
     n_actions=3, lr=0.1, gamma=0.99, lam=0.95,
-    epochs=4, minibatch_size=32, seed=7,
+    epochs=4, minibatch_size=32, hidden_sizes=(32,), seed=7,
 )
-stats = engine.learn(env, episodes=200, max_steps=1)  # env: reset()/step()
+stats = engine.learn(env, episodes=200, max_steps=200)
 
-# 图自己收集 transition（含 next_state / done）时：
 engine.update([{
     "state": [1.0], "action": 2, "reward": 1.0,
-    "next_state": [0.0], "done": True,
+    "next_state": [0.0], "terminated": True, "truncated": False,
 }])
 
-engine.save("policy.json")          # checkpoint
+engine.save("policy.json")          # 自动创建父目录
 engine = PPOEngine.load("policy.json")
 ```
 
-`stats` 包含 `updates`、`baseline`、`mean_return`、`mean_advantage`。Gymnasium 离散动作环境可用 `--env gym:<id>` 或 `GymEnvAdapter` 直接接入（需安装 `.[gym]`）。
+`stats` 包含 `updates`、`baseline`、`mean_return`、`mean_advantage`、`advantage_std`、`truncated` 等。checkpoint v2 兼容 v1 读取。
 
-### `VLARegistry` — VLA 后端适配器
+### Gymnasium：原生 5 元组语义
 
 ```python
-from nexus import FunctionVLAModel, Graph, FunctionNode, VLARegistry
+from nexus import PPOEngine
+from nexus.learning.gym_env import GymEnvAdapter
+
+env = GymEnvAdapter("CartPole-v1", seed=7)
+observation, info = env.reset()                       # 现代 reset
+next_obs, reward, terminated, truncated, info = env.step(0)  # 现代 step
+
+engine = PPOEngine(n_actions=env.n_actions, hidden_sizes=(32,))
+stats = engine.learn(env, episodes=50, max_steps=200)
+```
+
+`PPO.learn()` 同时接受旧的 `reset()->obs` / `step()->4-tuple`。区别很重要：只有 `terminated` 会停止价值自举；`truncated` 只是时间限制，下一状态仍有价值。
+
+完整示例：
+
+```bash
+python examples/gym_ppo.py --env CartPole-v1 --episodes 50 --steps 200
+```
+
+### `VLARegistry` — VLA 适配器与真实 HTTP 后端
+
+内置四个名字仍是插槽，但可以注册真实适配器：
+
+```python
+from nexus import Graph, FunctionNode, HTTPVLAModel, VLARegistry
 
 vla = VLARegistry()
 vla.list()   # ['gr00t', 'lingbot-vla', 'openvla', 'pi0']
 
-@vla.register("toy-vla")
-def make_model(offset):
-    return FunctionVLAModel(lambda x: x + offset, name="toy-vla")
+model = HTTPVLAModel(
+    "http://127.0.0.1:8000/act",
+    instruction="pick up the fork",
+    unnorm_key="bridge_orig",
+)
+vla.register("openvla", lambda: model)
 
-vla.load("toy-vla", offset=2).infer(3)   # 5
+graph = Graph("vla")
+graph.add_node(FunctionNode(lambda obs: vla.load("openvla").infer(obs), name="policy"))
+graph.connect("observation", "policy", key="obs")
+print(graph.run({"observation": {"image": [[0, 0, 0]]}}))
+```
+
+`HTTPVLAModel` 只使用标准库，兼容官方 OpenVLA 部署服务的 `{"image", "instruction", "unnorm_key"} -> {"action"}` 契约，也能消费 `actions` 形式的 action chunk。π0 WebSocket、GR00T ZMQ 等真实模型仍需安装上游包并运行其服务；NexusAI 不会用假实现冒充。
+
+完整示例：
+
+```bash
+python examples/openvla_http.py --endpoint http://127.0.0.1:8000/act \
+  --instruction "pick up the fork" --unnorm-key bridge_orig
 ```
 
 ## 端到端管线
@@ -167,18 +210,33 @@ python examples/quickstart.py
 python examples/pipeline.py
 nexus check
 nexus train --env toy --episodes 5 --steps 1
+python examples/gym_ppo.py --episodes 5 --steps 20   # 需 .[gym]
 ```
 
-GitHub Actions 在 Python 3.9–3.13 上自动跑同一套命令。
+GitHub Actions 在 Python 3.9–3.13 上运行单元测试、CLI、示例，并单独验证 packaging 与 Gymnasium 环境。
+
+## 调研依据
+
+实现参考了官方/一手资料，详见 [docs/IMPLEMENTATION_NOTES.md](docs/IMPLEMENTATION_NOTES.md)：
+
+- [Gymnasium Env API](https://gymnasium.farama.org/api/env/)
+- [Gymnasium migration guide](https://gymnasium.farama.org/v1.3.0/introduction/migration_guide/)
+- [Stable-Baselines3 PPO](https://stable-baselines3.readthedocs.io/en/master/modules/ppo.html)
+- [The 37 Implementation Details of PPO](https://iclr-blog-track.github.io/2022/03/25/ppo-implementation-details)
+- [Python Packaging Guide / PEP 639](https://packaging.python.org/en/latest/guides/writing-pyproject-toml/)
+- [OpenVLA deployment server](https://github.com/openvla/openvla/blob/main/vla-scripts/deploy.py)
+- [openpi remote inference](https://github.com/Physical-Intelligence/openpi/blob/main/docs/remote_inference.md)
+- [NVIDIA Isaac GR00T policy docs](https://github.com/NVIDIA/Isaac-GR00T/blob/main/getting_started/policy.md)
 
 ## 路线图
 
 - [x] Graph Runtime（拓扑执行、校验、诊断、runtime 接口）
 - [x] `trainer.fit()` / `PPO.learn()` / `PPO.update()` 可运行
-- [x] `PPOEngine`：critic、GAE、minibatch、checkpoint、Gymnasium 适配
-- [x] VLA 注册表、插槽机制、后端状态目录
-- [x] CLI、CI、MIT 许可证、贡献指南、端到端管线
-- [ ] 用真实 VLA 后端替换插槽（需要模型权重 / 驱动）
+- [x] `PPOEngine`：critic、GAE、minibatch、优势归一化、MLP、checkpoint
+- [x] 原生 Gymnasium 5 元组与终止/截断区分
+- [x] VLA 注册表、插槽机制、HTTP 适配器、action chunk
+- [x] CLI、CI（3.9–3.13）、packaging 验证、MIT 许可证、端到端管线
+- [ ] 用真实 VLA 后端权重/驱动替换插槽（需要上游模型与硬件）
 - [ ] 接入 RLinf / LeRobot / IsaacLab
 - [ ] `ClusterRuntime` 真实并行执行（对应 Build Once / Train Anywhere）
 - [ ] `GRPO` 实现

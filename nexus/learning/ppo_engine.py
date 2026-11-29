@@ -1,23 +1,49 @@
-"""Practical PPO engine: linear critic, GAE, minibatches and checkpoints.
+"""Practical PPO engine: GAE, minibatches, optional MLP and checkpoints.
 
 ``PPO`` remains the dependency-free teaching implementation. ``PPOEngine``
-extends it with the pieces needed for a real training loop while keeping the
-same ``act`` / ``update`` / ``learn`` surface.
+adds the pieces needed for a real training loop: a critic, Generalized
+Advantage Estimation, per-minibatch advantage normalization, optional pure
+Python MLP policies, correct Gymnasium truncation handling and JSON
+checkpoints.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from .mlp import MLPPolicy
 from .ppo import PPO
 
-Transition = Tuple[Tuple[float, ...], int, float, float, Tuple[float, ...], bool]
+Transition = Tuple[Tuple[float, ...], int, float, float]
+
+
+def _mean(values: Sequence[float]) -> float:
+    return sum(values) / len(values) if values else 0.0
+
+
+def _std(values: Sequence[float]) -> float:
+    if len(values) < 2:
+        return 0.0
+    mean = _mean(values)
+    return math.sqrt(sum((value - mean) ** 2 for value in values) / len(values))
+
+
+def _standardise(values: Sequence[float]) -> List[float]:
+    """Normalise a minibatch; constant batches are centred without dividing by 0."""
+    if not values:
+        return []
+    mean = _mean(values)
+    deviation = _std(values)
+    if deviation < 1e-8:
+        return [value - mean for value in values]
+    return [(value - mean) / deviation for value in values]
 
 
 class ValueFunction:
-    """Linear state-value approxmiation ``V(s) = w · s + b``."""
+    """Linear state-value approximation ``V(s) = w · s + b``."""
 
     def __init__(self, lr: float = 0.01) -> None:
         if lr <= 0:
@@ -64,6 +90,9 @@ class ValueFunction:
 class PPOEngine(PPO):
     """PPO with GAE advantages, minibatches, a critic and JSON checkpoints."""
 
+    CHECKPOINT_FORMAT = "nexus-ppo-engine-v2"
+    LEGACY_FORMAT = "nexus-ppo-engine-v1"
+
     def __init__(
         self,
         n_actions: int,
@@ -76,6 +105,9 @@ class PPOEngine(PPO):
         minibatch_size: int = 0,
         value_lr: float = 0.01,
         value_epochs: int = 1,
+        normalize_advantage: bool = True,
+        ent_coef: float = 0.0,
+        hidden_sizes: Sequence[int] = (),
         seed: Optional[int] = None,
     ) -> None:
         super().__init__(
@@ -91,17 +123,42 @@ class PPOEngine(PPO):
             raise ValueError("lam must be between 0 and 1")
         if minibatch_size < 0 or value_epochs < 1:
             raise ValueError("invalid minibatch_size or value_epochs")
+        if ent_coef < 0:
+            raise ValueError("ent_coef must be non-negative")
         self.lam = lam
         self.minibatch_size = minibatch_size
         self.value = ValueFunction(lr=value_lr)
         self.value_epochs = value_epochs
+        self.normalize_advantage = bool(normalize_advantage)
+        self.ent_coef = float(ent_coef)
+        self.hidden_sizes = tuple(int(size) for size in hidden_sizes)
+        self.policy_type = "mlp" if self.hidden_sizes else "linear"
+        self._mlp: Optional[MLPPolicy] = (
+            MLPPolicy(n_actions, self.hidden_sizes, n_features, self.rng)
+            if self.hidden_sizes
+            else None
+        )
+
+    def probs(self, state: Sequence[float]) -> List[float]:
+        """Action probabilities from the linear or MLP policy."""
+        if self._mlp is not None:
+            return self._mlp.probs(state)
+        return super().probs(state)
 
     def update(self, experiences: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
-        """Apply one PPO step using GAE from externally collected transitions."""
+        """Apply one PPO step using GAE from externally collected transitions.
+
+        ``terminated=False, truncated=True`` still bootstraps from the next
+        state, matching the Gymnasium :class:`TimeLimit` semantics. Legacy
+        transitions with only ``done`` are treated as natural terminations.
+        """
         if not experiences:
             raise ValueError("experiences must not be empty")
 
         transitions: List[Transition] = []
+        next_states: List[Tuple[float, ...]] = []
+        terminated_flags: List[bool] = []
+        truncated_flags: List[bool] = []
         for experience in experiences:
             state = tuple(float(value) for value in experience["state"])
             action = int(experience["action"])
@@ -111,16 +168,20 @@ class PPOEngine(PPO):
             next_state = tuple(
                 float(value) for value in experience.get("next_state", state)
             )
-            done = bool(experience.get("done", True))
-            transitions.append(
-                (state, action, probability, float(experience["reward"]), next_state, done)
-            )
+            terminated = bool(experience.get("terminated", experience.get("done", True)))
+            truncated = bool(experience.get("truncated", False))
+            transitions.append((state, action, probability, float(experience["reward"])))
+            next_states.append(next_state)
+            terminated_flags.append(terminated)
+            truncated_flags.append(truncated)
+            if self._mlp is not None:
+                self.n_features = self._mlp.n_features
 
         states = [transition[0] for transition in transitions]
         values = [self.value.value(state) for state in states]
         next_values = [
-            0.0 if transition[5] else self.value.value(transition[4])
-            for transition in transitions
+            0.0 if terminated else self.value.value(next_state)
+            for next_state, terminated in zip(next_states, terminated_flags)
         ]
 
         advantages_reversed: List[float] = []
@@ -131,7 +192,13 @@ class PPOEngine(PPO):
                 + self.gamma * next_values[index]
                 - values[index]
             )
-            gae = delta + self.gamma * self.lam * (not transitions[index][5]) * gae
+            gae = (
+                delta
+                + self.gamma
+                * self.lam
+                * (0.0 if terminated_flags[index] else 1.0)
+                * gae
+            )
             advantages_reversed.append(gae)
         advantages = list(reversed(advantages_reversed))
         returns = [advantage + value for advantage, value in zip(advantages, values)]
@@ -142,13 +209,16 @@ class PPOEngine(PPO):
         applied = 0
         for start in range(0, len(indices), batch_size):
             batch = indices[start : start + batch_size]
-            policy_transitions = [
-                (transitions[i][0], transitions[i][1], transitions[i][2], transitions[i][3])
-                for i in batch
-            ]
-            applied += self._update(
-                policy_transitions, [advantages[i] for i in batch]
+            batch_advantages = (
+                _standardise([advantages[index] for index in batch])
+                if self.normalize_advantage and len(batch) > 1
+                else [advantages[index] for index in batch]
             )
+            policy_transitions = [
+                (transitions[index][0], transitions[index][1], transitions[index][2], transitions[index][3])
+                for index in batch
+            ]
+            applied += self._update(policy_transitions, batch_advantages)
 
         self.value.fit(states, returns, epochs=self.value_epochs)
         self.baseline += 0.1 * (sum(returns) / len(returns) - self.baseline)
@@ -157,7 +227,51 @@ class PPOEngine(PPO):
             "baseline": self.baseline,
             "mean_return": sum(returns) / len(returns),
             "mean_advantage": sum(advantages) / len(advantages),
+            "advantage_std": _std(advantages),
+            "truncated": sum(truncated_flags),
         }
+
+    def _update(self, transitions: List[Transition], advantages: List[float]) -> int:
+        """Clipped policy-gradient update for linear or MLP policies."""
+        applied = 0
+        for _ in range(self.epochs):
+            for (state, action, old_probability, _), advantage in zip(
+                transitions, advantages
+            ):
+                probabilities = self.probs(state)
+                current = probabilities[action]
+                ratio = current / old_probability if old_probability > 1e-12 else 1.0
+                if (advantage >= 0 and ratio > 1 + self.clip) or (
+                    advantage < 0 and ratio < 1 - self.clip
+                ):
+                    continue
+                scale = advantage * (ratio if old_probability > 1e-12 else 0.0)
+                dlogits = [
+                    scale * ((1.0 if candidate == action else 0.0) - probability)
+                    for candidate, probability in enumerate(probabilities)
+                ]
+                if self.ent_coef:
+                    entropy = -sum(
+                        probability * math.log(max(probability, 1e-12))
+                        for probability in probabilities
+                    )
+                    dlogits = [
+                        value
+                        - self.ent_coef
+                        * probability
+                        * (math.log(max(probability, 1e-12)) + entropy)
+                        for value, probability in zip(dlogits, probabilities)
+                    ]
+
+                if self._mlp is not None:
+                    self._mlp.apply_gradient(state, dlogits, self.lr)
+                else:
+                    self._ensure_weights(state)
+                    for candidate, gradient in enumerate(dlogits):
+                        for index, value in enumerate(state):
+                            self.weights[candidate][index] += self.lr * gradient * value
+                applied += 1
+        return applied
 
     def hyperparameters(self) -> Dict[str, Any]:
         return {
@@ -171,21 +285,27 @@ class PPOEngine(PPO):
             "minibatch_size": self.minibatch_size,
             "value_lr": self.value.lr,
             "value_epochs": self.value_epochs,
+            "normalize_advantage": self.normalize_advantage,
+            "ent_coef": self.ent_coef,
+            "hidden_sizes": list(self.hidden_sizes),
         }
 
     def state_dict(self) -> Dict[str, Any]:
         return {
-            "format": "nexus-ppo-engine-v1",
+            "format": self.CHECKPOINT_FORMAT,
             "hyperparameters": self.hyperparameters(),
+            "policy": self.policy_type,
             "weights": self.weights,
             "value_weights": self.value.weights,
             "value_bias": self.value.bias,
             "baseline": self.baseline,
+            "mlp": self._mlp.state_dict() if self._mlp is not None else None,
         }
 
     def save(self, path: str | Path) -> Path:
-        """Write a JSON checkpoint."""
+        """Write a JSON checkpoint, creating parent directories if needed."""
         destination = Path(path)
+        destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(
             json.dumps(self.state_dict(), ensure_ascii=False, indent=2),
             encoding="utf-8",
@@ -194,13 +314,24 @@ class PPOEngine(PPO):
 
     @classmethod
     def load(cls, path: str | Path) -> "PPOEngine":
-        """Restore an engine from a JSON checkpoint."""
+        """Restore an engine from a v1 or v2 JSON checkpoint."""
         data = json.loads(Path(path).read_text(encoding="utf-8"))
-        if data.get("format") != "nexus-ppo-engine-v1":
+        if data.get("format") not in (cls.CHECKPOINT_FORMAT, cls.LEGACY_FORMAT):
             raise ValueError("unsupported checkpoint format")
-        engine = cls(**data["hyperparameters"])
-        engine.weights = data["weights"]
-        engine.value.weights = data["value_weights"]
-        engine.value.bias = data["value_bias"]
-        engine.baseline = data["baseline"]
+        hyperparameters = dict(data["hyperparameters"])
+        if data["format"] == cls.LEGACY_FORMAT:
+            # v1 used raw advantages and had no MLP option.
+            hyperparameters.setdefault("normalize_advantage", False)
+            hyperparameters.setdefault("ent_coef", 0.0)
+            hyperparameters.setdefault("hidden_sizes", ())
+        engine = cls(**hyperparameters)
+        engine.weights = data.get("weights")
+        engine.value.weights = data.get("value_weights")
+        engine.value.bias = data.get("value_bias", 0.0)
+        engine.baseline = data.get("baseline", 0.0)
+        if data.get("mlp"):
+            if engine._mlp is None:
+                raise ValueError("checkpoint contains MLP weights for a linear engine")
+            engine._mlp.load_state_dict(data["mlp"])
+            engine.n_features = engine._mlp.n_features
         return engine
