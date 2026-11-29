@@ -14,6 +14,7 @@ import math
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from ..checkpoint import default_store
 from .mlp import MLPPolicy
 from .ppo import PPO
 
@@ -205,6 +206,7 @@ class PPOEngine(PPO):
 
         indices = list(range(len(transitions)))
         self.rng.shuffle(indices)
+        self.steps += len(transitions)
         batch_size = self.minibatch_size or len(indices)
         applied = 0
         for start in range(0, len(indices), batch_size):
@@ -293,6 +295,7 @@ class PPOEngine(PPO):
     def state_dict(self) -> Dict[str, Any]:
         return {
             "format": self.CHECKPOINT_FORMAT,
+            "checkpoint_version": 2,
             "hyperparameters": self.hyperparameters(),
             "policy": self.policy_type,
             "weights": self.weights,
@@ -300,22 +303,18 @@ class PPOEngine(PPO):
             "value_bias": self.value.bias,
             "baseline": self.baseline,
             "mlp": self._mlp.state_dict() if self._mlp is not None else None,
+            "rng_state": self.rng_state(),
+            "training_state": self.training_state(),
         }
 
     def save(self, path: str | Path) -> Path:
-        """Write a JSON checkpoint, creating parent directories if needed."""
-        destination = Path(path)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(
-            json.dumps(self.state_dict(), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        return destination
+        """Write an atomic JSON checkpoint, creating parent directories if needed."""
+        return default_store.save(path, self.state_dict())
 
     @classmethod
     def load(cls, path: str | Path) -> "PPOEngine":
         """Restore an engine from a v1 or v2 JSON checkpoint."""
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = default_store.load(path)
         if data.get("format") not in (cls.CHECKPOINT_FORMAT, cls.LEGACY_FORMAT):
             raise ValueError("unsupported checkpoint format")
         hyperparameters = dict(data["hyperparameters"])
@@ -334,4 +333,7 @@ class PPOEngine(PPO):
                 raise ValueError("checkpoint contains MLP weights for a linear engine")
             engine._mlp.load_state_dict(data["mlp"])
             engine.n_features = engine._mlp.n_features
+        # Legacy checkpoints did not persist RNG/counters; restore safe defaults.
+        engine.load_rng_state(data.get("rng_state", engine.rng_state()))
+        engine.load_training_state(data.get("training_state", {}))
         return engine

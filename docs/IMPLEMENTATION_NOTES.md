@@ -150,3 +150,66 @@ and CLI. `nexus.plugins.discover()` handles Python 3.9's dict-style and 3.10+
 `select()` entry-point APIs; discovery is opt-in (`VLARegistry.discover_plugins()`
 or `WAMRegistry(load_plugins=True)`) so built-in registration stays
 deterministic.
+
+## Decisions for 0.7.0
+
+### 1. Contract-first, but Graph remains the substrate
+
+Research on real-time chunking (RTC), composable WAMs and model/runtime
+interfaces pointed to the same gap: v0.6 had useful execution primitives but
+no explicit contract for sessions, in-flight chunks, backend capabilities or
+resume state. v0.7 adds those contracts **above** `Graph.run()` rather than
+replacing it. No public signature was removed; dataclasses gained fields with
+defaults, and adapters that do not implement the new hooks inherit no-op
+`StatefulMixin` behavior.
+
+### 2. State is keyed by session
+
+`ComposedWAM._latents` was a single unkeyed slot, which leaked latent state
+between interleaved robot sessions. It is replaced by an injected
+`StateStore` keyed by `session=`; `reset()`, `state_dict()` and
+`load_state_dict()` make it checkpointable. `latent_fallback=True` preserves
+the old "infer without a warm latent" behavior and records the fallback in
+`WAMPrediction.metadata`.
+
+### 3. One in-flight chunk, observable fallback
+
+`AsyncPrefetcher.submit()` could previously overwrite a completed but
+unconsumed future. v0.7 makes that explicit: consume with `take()`, drop with
+`discard()`, or opt into `replace=True`. `TemporalEnsembler.pending()` can be
+positive while a future chunk leaves the current tick uncovered, so `coverage()`
+and `try_next()` are now the safe real-time APIs. `ChunkExecutionPolicy`
+combines these primitives with a committed prefix, stale/deadline detection,
+`max_queue` backpressure, fusion and a typed `ChunkDecision`.
+
+### 4. Capability strings are negotiable, not decorative
+
+`CapabilitySet`, `capability_report()` and `negotiate()` unify catalogue
+metadata with model/runtime attributes. `require_capabilities=` is checked at
+load time. The HTTP VLA adapter no longer claims `action-chunk` unless the
+caller explicitly sets `chunked=True` for a verified endpoint. Namespaced
+capabilities (`wam.*`, `vla.*`, `runtime.*`) are added alongside legacy strings.
+
+### 5. Runtime boundaries use public contracts
+
+External runtimes previously had to read the private `graph._incoming` field.
+They now use `Graph.node_inputs()` and optional `Node.spec()` metadata;
+`Graph.describe(include_specs=True, include_digest=True)` provides scheduling
+and cache keys. `ClusterRuntime` keeps its thread-pool default but delegates
+unknown `mode=` names to the opt-in `RuntimeRegistry`.
+
+### 6. Checkpoints are resumable and atomic
+
+`JsonCheckpointStore` writes to a temporary file and renames it with
+`os.replace()`, supports `.gz`, and keeps a migration registry. `PPOEngine` and
+`GRPO` persist RNG state plus `steps` / `episodes` counters; legacy v1/v2 files
+still load with defaults. This is local-file durability, not distributed
+transactional storage.
+
+### 7. What remains external
+
+Native diffusion/video backbones, MoE/MoE-action experts, FSDP/Ray training and
+TensorRT deployment are still adapter slots or planned integrations. v0.7 does
+not simulate them; it makes their contracts explicit so external packages can
+plug in without changing NexusAI's execution core.
+

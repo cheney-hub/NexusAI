@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, Iterable, Mapping, Optional
 
+from ..wam.core import actions_as_list
 from .registry import VLAModel
 
 
@@ -54,7 +55,8 @@ class HTTPVLAModel(VLAModel):
     """
 
     name = "http-vla"
-    capabilities = ("sync-infer", "http", "action-chunk")
+    # ``action-chunk`` is opt-in: the base HTTP protocol returns one action.
+    capabilities = ("sync-infer", "http", "vla.sync-infer", "vla.http")
 
     def __init__(
         self,
@@ -65,6 +67,8 @@ class HTTPVLAModel(VLAModel):
         response_key: str = "action",
         timeout: float = 30.0,
         headers: Optional[Mapping[str, str]] = None,
+        chunked: bool = False,
+        chunk_size: int = 4,
     ) -> None:
         if not endpoint.startswith(("http://", "https://")):
             raise ValueError("endpoint must be an http:// or https:// URL")
@@ -76,6 +80,16 @@ class HTTPVLAModel(VLAModel):
         self.response_key = response_key
         self.timeout = timeout
         self.headers = dict(headers or {})
+        self.chunked = bool(chunked)
+        self.chunk_size = int(chunk_size)
+        if self.chunk_size < 1:
+            raise ValueError("chunk_size must be at least 1")
+        if self.chunked:
+            # The caller asserts the endpoint returns a real action array.
+            self.capabilities = (
+                "sync-infer", "http", "action-chunk",
+                "vla.sync-infer", "vla.http", "vla.action-chunk",
+            )
 
     def _payload(self, observation: Any) -> Dict[str, Any]:
         payload: Dict[str, Any] = (
@@ -109,3 +123,11 @@ class HTTPVLAModel(VLAModel):
             if key in data:
                 return data[key]
         return dict(data)
+
+    def infer_chunk(self, observation: Any, **kwargs: Any) -> Any:
+        """Return a real chunk when ``chunked=True``; otherwise wrap one action."""
+
+        if not self.chunked:
+            return super().infer_chunk(observation, **kwargs)
+        value = self.infer(observation, **kwargs)
+        return ActionChunk(actions_as_list(value)[: self.chunk_size])

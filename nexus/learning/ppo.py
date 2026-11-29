@@ -78,6 +78,35 @@ class PPO:
         self.rng = random.Random(seed)
         self.weights: Optional[List[List[float]]] = None
         self.baseline = 0.0
+        self.steps = 0
+        self.episodes = 0
+
+    def rng_state(self) -> List[Any]:
+        """Return a JSON-serialisable snapshot of the sampling RNG."""
+
+        return list(self.rng.getstate())
+
+    def load_rng_state(self, state: Sequence[Any]) -> None:
+        """Restore an RNG snapshot created by :meth:`rng_state`."""
+
+        def restore(value: Any) -> Any:
+            if isinstance(value, (list, tuple)):
+                return tuple(restore(item) for item in value)
+            return value
+
+        restored = restore(state)
+        if not isinstance(restored, tuple) or len(restored) != 3:
+            raise ValueError("invalid RNG state in checkpoint")
+        self.rng.setstate(restored)
+
+    def training_state(self) -> Dict[str, Any]:
+        """Counters needed to resume a long-running training job."""
+
+        return {"steps": self.steps, "episodes": self.episodes}
+
+    def load_training_state(self, state: Mapping[str, Any]) -> None:
+        self.steps = int(state.get("steps", 0))
+        self.episodes = int(state.get("episodes", 0))
 
     def _ensure_weights(self, state: Sequence[float]) -> None:
         size = len(state)
@@ -135,6 +164,7 @@ class PPO:
         returns = self._discounted_returns(transitions)
         advantages = [value - self.baseline for value in returns]
         applied = self._update(transitions, advantages)
+        self.steps += len(transitions)
         self.baseline += 0.1 * (sum(returns) / len(returns) - self.baseline)
         return {
             "updates": applied,
@@ -152,6 +182,7 @@ class PPO:
         truncated_total = 0
         last_stats: Dict[str, Any] = {}
         for _ in range(episodes):
+            self.episodes += 1
             state, _ = unpack_reset(env.reset())
             experiences: List[Dict[str, Any]] = []
             total_reward = 0.0

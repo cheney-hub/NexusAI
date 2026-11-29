@@ -11,11 +11,11 @@ parallel rollout collectors can feed it directly.
 from __future__ import annotations
 
 import copy
-import json
 import math
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from ..checkpoint import default_store
 from .ppo import PPO, softmax
 from .rollout import collect_episode
 
@@ -150,6 +150,7 @@ class GRPO(PPO):
 
         if not flat:
             raise ValueError("groups must contain at least one transition")
+        self.steps += len(flat)
         reference = copy.deepcopy(self.weights)
         applied = 0
         kl_values: List[float] = []
@@ -220,6 +221,7 @@ class GRPO(PPO):
         total_updates = 0
         truncated = 0
         for _ in range(episodes):
+            self.episodes += 1
             trajectories: List[List[Dict[str, Any]]] = []
             for _ in range(self.group_size):
                 experiences, reward, count = collect_episode(env, self, max_steps)
@@ -259,25 +261,26 @@ class GRPO(PPO):
     def state_dict(self) -> Dict[str, Any]:
         return {
             "format": self.CHECKPOINT_FORMAT,
+            "checkpoint_version": 2,
             "hyperparameters": self.hyperparameters(),
             "weights": self.weights,
             "baseline": self.baseline,
+            "rng_state": self.rng_state(),
+            "training_state": self.training_state(),
         }
 
     def save(self, path: str | Path) -> Path:
-        destination = Path(path)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(
-            json.dumps(self.state_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        return destination
+        return default_store.save(path, self.state_dict())
 
     @classmethod
     def load(cls, path: str | Path) -> "GRPO":
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = default_store.load(path)
         if data.get("format") != cls.CHECKPOINT_FORMAT:
             raise ValueError("unsupported GRPO checkpoint format")
         engine = cls(**data["hyperparameters"])
         engine.weights = data.get("weights")
         engine.baseline = data.get("baseline", 0.0)
+        # Legacy checkpoints did not persist RNG/counters; restore safe defaults.
+        engine.load_rng_state(data.get("rng_state", engine.rng_state()))
+        engine.load_training_state(data.get("training_state", {}))
         return engine

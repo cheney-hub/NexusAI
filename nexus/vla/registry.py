@@ -8,16 +8,18 @@ a backend usable inside a :class:`~nexus.core.graph.Graph`.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from ..backends import vla_slots
+from ..capabilities import CapabilityReport, negotiate
 from ..plugins import register_all
+from ..state import StatefulMixin
 
 Factory = Callable[..., "VLAModel"]
 BUILTIN_SLOTS = vla_slots()
 
 
-class VLAModel:
+class VLAModel(StatefulMixin):
     """Base interface returned by :meth:`VLARegistry.load`."""
 
     name = "model"
@@ -68,6 +70,7 @@ class VLARegistry:
         self._factories: Dict[str, Factory] = {}
         self._slots = set(BUILTIN_SLOTS)
         self.plugin_errors: List[str] = []
+        self.last_negotiation: Optional[CapabilityReport] = None
         for name in BUILTIN_SLOTS:
             self._factories[name] = self._slot_factory(name)
         if load_plugins:
@@ -106,14 +109,27 @@ class VLARegistry:
         self.plugin_errors.extend(errors)
         return registered, errors
 
-    def load(self, name: str, **kwargs: Any) -> VLAModel:
-        """Build a model from the registered factory."""
+    def load(
+        self,
+        name: str,
+        *,
+        require_capabilities: Iterable[str] = (),
+        strict: bool = True,
+        **kwargs: Any,
+    ) -> VLAModel:
+        """Build a model, optionally enforcing declared capabilities."""
         if name not in self._factories:
             available = ", ".join(self.list())
             raise KeyError(f"unknown VLA backend {name!r}; available: {available}")
         model = self._factories[name](**kwargs)
         if not isinstance(model, VLAModel):
             raise TypeError(f"factory for {name!r} must return a VLAModel")
+        self.last_negotiation = negotiate(
+            adapter=model,
+            backend_name=name,
+            required=require_capabilities,
+            strict=strict,
+        )
         return model
 
     def list(self) -> List[str]:

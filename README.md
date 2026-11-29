@@ -15,7 +15,7 @@ NexusAI is the runtime layer that connects:
 
 **Build Once. Train Anywhere. Deploy Everywhere.**
 
-> 当前版本 `0.6.0` 是**可运行、可安装、可验证的内核**：在 v0.5 的 Graph Runtime、PPOEngine、Gymnasium、MLP 与 VLA HTTP 基础上，新增可组合 WAM 接口、实时 action chunk 集成、并行 graph/runtime workers、GRPO 和插件发现。VLA/WAM 权重与机器人驱动仍由外部后端提供；状态表明确区分 `slot` 与 `planned`。
+> 当前版本 `0.7.0` 是**可运行、可安装、可验证的内核**：在 v0.6 的 Graph Runtime、可组合 WAM、实时 chunk、并行 runtime 与 GRPO 基础上，新增会话级状态、显式 chunk 执行策略、能力协商、runtime 协议和可恢复 checkpoint。全部为增量 API，v0.5/v0.6 调用保持不变。VLA/WAM 权重与机器人驱动仍由外部后端提供；状态表明确区分 `slot` 与 `planned`。
 
 文档：[RFC-0001](docs/rfc/RFC-0001-Architecture.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [实现说明与调研来源](docs/IMPLEMENTATION_NOTES.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)。零强制依赖，Python 3.9+，MIT 许可证。
 
@@ -244,6 +244,26 @@ with RealtimePolicy(
 
 完整示例：`python examples/wam_composed.py`。
 
+### v0.7：会话状态、chunk 执行策略与可恢复检查点
+
+长时机器人任务不再共享一个隐式 latent 槽。`ComposedWAM` 现在按 `session` 缓存 latent，并提供 `reset()`、`state_dict()` / `load_state_dict()`；没有缓存时可通过 `latent_fallback` 显式降级。`ChunkExecutionPolicy` 把已提交前缀、唯一在途 chunk、陈旧判定、队列背压、融合和 fallback 汇成一个对象，`ChunkDecision` 返回每一步的来源与统计：
+
+```python
+from nexus import ChunkExecutionPolicy, ComposedWAM, WAMProgram
+
+model.predict(obs, program=WAMProgram.FAST, session="arm-left")  # 独立 latent
+model.reset("arm-left")
+
+policy = ChunkExecutionPolicy(
+    lambda obs: [[0.0, 0.0], [0.1, 0.1], [0.2, 0.2]],
+    chunk_size=3, stale_after=0.5, fallback=lambda obs: [0.0, 0.0],
+)
+decision = policy.step({"image": obs})
+print(decision.to_dict())  # source / committed / stale / fallback ...
+```
+
+能力协商与 runtime 协议也是可选的：`VLARegistry.load(..., require_capabilities=("action-chunk",))` 会在加载时给出类型化 `CapabilityError`；`HTTPVLAModel` 只有显式 `chunked=True` 时才声明 `action-chunk`。`Graph.describe(include_specs=True, include_digest=True)` 暴露节点元数据与结构摘要，外部 runtime 通过 `Graph.node_inputs()` 取输入，不再依赖私有字段。`PPOEngine` / `GRPO` 的 JSON checkpoint 现在原子写入并包含 RNG 与步数/回合计数，旧 checkpoint 仍可读。完整示例：`python examples/contract_first.py`。
+
 ### 扩展性：并行 Graph 与并行 rollout
 
 `ClusterRuntime`（也叫 `ThreadRuntime`）现在会按依赖层并发执行无依赖节点，而不是抛出 `NotImplementedError`；`ParallelRollout` 用多个环境 worker 收集可直接喂给 `PPOEngine.update()` 的 transition：
@@ -361,6 +381,10 @@ GitHub Actions 在 Python 3.9–3.13 上运行单元测试、CLI、示例，并�
 - [x] `ClusterRuntime` 线程级并行 + `ParallelRollout` worker 池
 - [x] `GRPO` 零依赖实现与 CLI / checkpoint
 - [x] entry point 插件发现与能力感知后端目录
+- [x] 会话级 WAM latent/state 存储与快照恢复
+- [x] 显式 `ChunkExecutionPolicy`：提交前缀、在途 chunk、陈旧/截止时间、fallback
+- [x] 能力协商、runtime 协议/注册表与公开 `Node.spec()` / `Graph.node_inputs()`
+- [x] 原子、可迁移 checkpoint：RNG、步数/回合计数与旧格式兼容
 - [ ] 用真实 VLA/WAM 后端权重/驱动替换插槽（需要上游模型与硬件）
 - [ ] 接入 RLinf / LeRobot / IsaacLab 的真实训练后端
 - [ ] 多进程 / 多机 GPU runtime（当前为线程级并行，可注入外部 runtime）

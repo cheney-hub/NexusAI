@@ -1,6 +1,6 @@
 # RFC-0001 Architecture
 
-Status: accepted, implemented incrementally in 0.1–0.6.
+Status: accepted, implemented incrementally in 0.1–0.7.
 
 ## Summary
 
@@ -56,6 +56,33 @@ at the learning layer and emit flat transitions.
 `BackendSpec` gained defaulted `capabilities` and `programs` fields.
 `nexus.plugins` discovers `nexus.vla` and `nexus.wam` entry points across
 Python 3.9–3.13. Discovery is opt-in so default registries stay deterministic.
+
+## Extensions added in 0.7
+
+### Contract-first layer
+
+A typed layer sits above the graph substrate without altering it:
+`StateStore`/`InMemoryStateStore` for session-scoped latent state,
+`ChunkExecutionPolicy`/`ChunkDecision` for real-time chunk execution,
+`CapabilitySet`/`negotiate()` for adapter and runtime negotiation,
+`Runtime`/`RuntimeCapabilities`/`RuntimeRegistry` for external backends, and
+`nexus.checkpoint` for atomic, migratable resume state. All are opt-in and
+standard-library only.
+
+### Public compatibility rules
+
+New APIs may only append: no removed signatures, no changed defaults on
+existing parameters, no new mandatory dependencies, dataclass fields require
+defaults, and legacy checkpoints must remain readable. In particular:
+`Graph.run()`, `Trainer.fit()`, `PPO.learn()` and `PPOEngine` keep their v0.5
+behavior; `WAMProgram.ALL` and the unkeyed fast-mode path remain compatible via
+the default session and `latent_fallback=True`.
+
+### Runtime boundary
+
+External runtimes use `Graph.node_inputs(name, outputs)` and optional
+`Node.spec()` instead of `Graph._incoming`. `ClusterRuntime(mode=...)` resolves
+non-thread modes through `RuntimeRegistry`; thread mode stays the default.
 
 ## Non-goals
 

@@ -7,6 +7,8 @@ NexusAI is not another model. It is the runtime layer that connects VLA models, 
 ```text
 Agent / Robot / VLA / WAM adapters
              │
+ Contract layer (sessions / capabilities / chunk policy / checkpoints)
+             │
       Node / FunctionNode
              │
     Graph.run() / Graph.levels()
@@ -15,6 +17,8 @@ Agent / Robot / VLA / WAM adapters
              │
  Learning (PPO / PPOEngine / GRPO / ParallelRollout)
 ```
+
+v0.7 的 contract 层是**可选叠加**：Graph 仍是唯一执行底座，但长时任务不再依赖隐式全局状态。`ComposedWAM` 按 `session` 保存 latent；`ChunkExecutionPolicy` 把“提交前缀 + 在途 chunk + 陈旧/截止时间 + 队列背压 + fallback”收成一个可观测对象；`nexus.capabilities` 与 `nexus.runtime.protocol` 为外部插件和 runtime 提供机器可读协商；`nexus.checkpoint` 提供原子、可迁移的恢复点。所有这些 API 都是 append-only，v0.5/v0.6 的 `graph.run()`、`trainer.fit()`、`ppo.learn()` / `PPOEngine` 调用不变。
 
 * **Core** — `Graph` 负责拓扑排序、依赖注入和结果收集；`Node.step(inputs, ctx)` 仍是唯一执行契约。`levels()` 把互不依赖的节点分组，供并行 runtime 使用；`validate()` 与 `describe()` 保持原有语义；节点失败包装成带节点名的 `NodeExecutionError`。
 * **Runtime** — `LocalRuntime` 同步执行；`ClusterRuntime`（别名 `ThreadRuntime`）按依赖层用线程池并发执行，不需要 pickle；多机/多 GPU 后端应作为外部 runtime 注入 `graph.run(runtime=...)`。
@@ -40,6 +44,12 @@ observation → progressive future → action expert → overlapping chunks → 
 
 ```text
 [left ∥ right] → sum        actor policy → env workers → flat transitions → PPOEngine.update()
+```
+
+`examples/contract_first.py` 展示 v0.7 contract 层：
+
+```text
+session-scoped latent → capability report → chunk decision → atomic resume checkpoint
 ```
 
 每一步都是可运行代码，而不是架构图里的占位符。

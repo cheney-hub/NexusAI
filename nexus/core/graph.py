@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections import defaultdict
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
@@ -67,6 +69,19 @@ class Graph:
         self._incoming[dst_name].append((src_name, port))
         return self
 
+    def node_inputs(
+        self, name: str, outputs: Mapping[str, Any]
+    ) -> Dict[str, Any]:
+        """Resolve the kwarg mapping for ``name`` from a completed output map.
+
+        External runtimes should use this instead of the private ``_incoming``
+        structure. Unknown node names raise ``KeyError`` as with direct access.
+        """
+
+        if name not in self.nodes:
+            raise KeyError(f"unknown graph node: {name!r}")
+        return {port: outputs[src] for src, port in self._incoming[name]}
+
     def order(self) -> List[str]:
         """Return node names in dependency order; raise on cycles."""
         return [name for level in self.levels() for name in level]
@@ -122,9 +137,17 @@ class Graph:
             raise GraphValidationError("; ".join(issues))
         return True
 
-    def describe(self) -> Dict[str, Any]:
-        """Return an introspectable description of the graph."""
-        return {
+    def describe(
+        self, *, include_specs: bool = False, include_digest: bool = False
+    ) -> Dict[str, Any]:
+        """Return an introspectable description of the graph.
+
+        The default output is unchanged from v0.6. ``include_specs`` exposes
+        node metadata for remote runtimes; ``include_digest`` adds a stable
+        structural hash useful for checkpoint and cache keys.
+        """
+
+        result: Dict[str, Any] = {
             "name": self.name,
             "nodes": list(self.nodes),
             "edges": [
@@ -133,6 +156,20 @@ class Graph:
             ],
             "order": self.order(),
         }
+        specs: Optional[Dict[str, Any]] = None
+        if include_specs:
+            specs = {name: node.spec().to_dict() for name, node in self.nodes.items()}
+            result["specs"] = specs
+        if include_digest:
+            payload = {
+                "name": self.name,
+                "nodes": list(self.nodes),
+                "edges": result["edges"],
+                "specs": specs or {},
+            }
+            encoded = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+            result["digest"] = hashlib.sha256(encoded).hexdigest()[:16]
+        return result
 
     def run(
         self,
@@ -166,7 +203,7 @@ class Graph:
         order = self.order()
         outputs: Dict[str, Any] = dict(supplied)
         for name in order:
-            node_inputs = {port: outputs[src] for src, port in self._incoming[name]}
+            node_inputs = self.node_inputs(name, outputs)
             outputs[name] = self._execute_node(executor, name, node_inputs, shared)
         return {name: outputs[name] for name in order}
 

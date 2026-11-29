@@ -1,6 +1,7 @@
 """Composable world-action models with real-time chunk execution."""
 
 from .chunking import RealtimePolicy, TemporalEnsembler
+from .execution import ChunkDecision, ChunkExecutionPolicy
 from .core import (
     BUILTIN_SLOTS,
     ActionExpert,
@@ -24,6 +25,8 @@ __all__ = [
     "ActionExpert",
     "AsyncPrefetcher",
     "BUILTIN_SLOTS",
+    "ChunkDecision",
+    "ChunkExecutionPolicy",
     "ComposedWAM",
     "FunctionActionExpert",
     "FunctionFuturePredictor",

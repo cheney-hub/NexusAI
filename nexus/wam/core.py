@@ -13,10 +13,21 @@ from __future__ import annotations
 import inspect
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from ..backends import wam_slots
+from ..capabilities import CapabilityReport, negotiate
 from ..plugins import register_all
+from ..state import (
+    DEFAULT_SESSION,
+    InMemoryStateStore,
+    SessionId,
+    StateStore,
+    StatefulMixin,
+    normalize_session,
+)
+
+_EXTRA_PROGRAMS: set = set()
 
 
 class WAMProgram:
@@ -41,8 +52,20 @@ class WAMProgram:
     )
 
     @classmethod
+    def register(cls, name: str) -> str:
+        """Register an external interaction program without replacing ``ALL``."""
+
+        key = str(name)
+        if not key:
+            raise ValueError("WAM program name must not be empty")
+        _EXTRA_PROGRAMS.add(key)
+        setattr(cls, key.upper(), key)
+        cls.ALL = tuple(list(cls.ALL) + [key]) if key not in cls.ALL else cls.ALL
+        return key
+
+    @classmethod
     def is_valid(cls, program: str) -> bool:
-        return program in cls.ALL
+        return program in cls.ALL or program in _EXTRA_PROGRAMS
 
 
 @dataclass
@@ -212,7 +235,7 @@ class FunctionActionExpert(ActionExpert):
         return self.fn(observation, future=future, latents=latents, **kwargs)
 
 
-class WorldActionModel:
+class WorldActionModel(StatefulMixin):
     """Base class for composable WAM adapters."""
 
     name = "model"
@@ -285,6 +308,8 @@ class ComposedWAM(WorldActionModel):
         fast_mode: bool = False,
         progressive_steps: Sequence[int] = (),
         programs: Optional[Sequence[str]] = None,
+        store: Optional[StateStore] = None,
+        latent_fallback: bool = True,
     ) -> None:
         if future is None and action is None:
             raise ValueError("ComposedWAM needs a future predictor or an action expert")
@@ -295,7 +320,7 @@ class ComposedWAM(WorldActionModel):
         if any(step < 1 for step in self.progressive_steps):
             raise ValueError("progressive_steps must be positive")
         self.programs = tuple(programs) if programs is not None else WAMProgram.ALL
-        self.capabilities = tuple(
+        declared = [
             capability
             for capability, present in (
                 ("world-action-model", True),
@@ -305,8 +330,38 @@ class ComposedWAM(WorldActionModel):
                 ("progressive-denoising", bool(self.progressive_steps)),
             )
             if present
-        )
-        self._latents: Any = None
+        ]
+        # Keep v0.6 strings and add namespaced aliases for negotiation.
+        self.capabilities = tuple(declared + [f"wam.{name}" for name in declared])
+        self.store: StateStore = store if store is not None else InMemoryStateStore()
+        self.latent_fallback = bool(latent_fallback)
+        self._last_session: SessionId = DEFAULT_SESSION
+
+    def _session(self, session: Optional[SessionId]) -> SessionId:
+        key = normalize_session(session)
+        self._last_session = key
+        return key
+
+    def reset(self, session: Optional[SessionId] = None) -> None:
+        """Clear cached latents for one session, or all sessions when omitted."""
+
+        self.store.clear(session)
+
+    def state_dict(self) -> Dict[str, Any]:
+        return {
+            "format": "nexus-composed-wam-v1",
+            "latents": self.store.state_dict(),
+            "last_session": self._last_session,
+            "programs": list(self.programs),
+        }
+
+    def load_state_dict(self, state: Mapping[str, Any]) -> None:
+        if state.get("format") != "nexus-composed-wam-v1":
+            raise ValueError("unsupported ComposedWAM checkpoint")
+        self.store.load_state_dict(state["latents"])
+        self._last_session = normalize_session(state.get("last_session"))
+        if "programs" in state:
+            self.programs = tuple(state["programs"])
 
     def _predict_future(
         self, observation: Any, kwargs: Dict[str, Any]
@@ -351,7 +406,8 @@ class ComposedWAM(WorldActionModel):
     def predict(
         self, observation: Any, *, program: str = WAMProgram.JOINT, **kwargs: Any
     ) -> WAMPrediction:
-        if program not in WAMProgram.ALL:
+        session = self._session(kwargs.pop("session", None))
+        if not WAMProgram.is_valid(program):
             raise ValueError(f"unknown WAM program {program!r}")
         if program not in self.programs:
             raise ValueError(f"WAM program {program!r} is not enabled for {self.name!r}")
@@ -361,14 +417,23 @@ class ComposedWAM(WorldActionModel):
         future_value = kwargs.pop("future", None)
         latents = kwargs.pop("latents", None)
         actions_value: Any = None
-        metadata: Dict[str, Any] = {"program": program, "fast_mode": program == WAMProgram.FAST}
+        metadata: Dict[str, Any] = {
+            "program": program,
+            "fast_mode": program == WAMProgram.FAST,
+            "session": session,
+        }
         if self.progressive_steps:
             metadata["progressive_steps"] = list(self.progressive_steps)
 
         if program == WAMProgram.FAST:
             if self.action is None:
                 raise ValueError("fast program requires an action expert")
-            latents = latents if latents is not None else self._latents
+            cached = self.store.get(session, "latents")
+            if latents is None and cached is None and not self.latent_fallback:
+                raise ValueError(f"no cached latents for session {session!r}")
+            if latents is None and cached is None:
+                metadata["latent_fallback"] = True
+            latents = latents if latents is not None else cached
             actions_value = self._predict_actions(
                 observation, kwargs, latents=latents, fast=True
             )
@@ -416,7 +481,7 @@ class ComposedWAM(WorldActionModel):
                 )
 
         if latents is not None:
-            self._latents = latents
+            self.store.set(session, "latents", latents)
         return WAMPrediction(
             actions=actions_as_list(actions_value),
             future=future_value,
@@ -453,6 +518,7 @@ class WAMRegistry:
         for name in BUILTIN_SLOTS:
             self._factories[name] = self._slot_factory(name)
         self.plugin_errors: List[str] = []
+        self.last_negotiation: Optional[CapabilityReport] = None
         if load_plugins:
             self.discover_plugins()
 
@@ -485,13 +551,26 @@ class WAMRegistry:
         self.plugin_errors.extend(errors)
         return registered, errors
 
-    def load(self, name: str, **kwargs: Any) -> WorldActionModel:
+    def load(
+        self,
+        name: str,
+        *,
+        require_capabilities: Iterable[str] = (),
+        strict: bool = True,
+        **kwargs: Any,
+    ) -> WorldActionModel:
         if name not in self._factories:
             available = ", ".join(self.list())
             raise KeyError(f"unknown WAM backend {name!r}; available: {available}")
         model = self._factories[name](**kwargs)
         if not isinstance(model, WorldActionModel):
             raise TypeError(f"factory for {name!r} must return a WorldActionModel")
+        self.last_negotiation = negotiate(
+            adapter=model,
+            backend_name=name,
+            required=require_capabilities,
+            strict=strict,
+        )
         return model
 
     def list(self) -> List[str]:

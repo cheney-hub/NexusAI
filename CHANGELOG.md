@@ -4,6 +4,38 @@
 
 - (no unreleased changes)
 
+## 0.7.0
+
+- Add a stdlib-only contract-first layer above Graph Runtime: session-scoped
+  latent/state stores (`SessionId`, `StateStore`, `InMemoryStateStore`,
+  `StatefulMixin`) and `ComposedWAM.reset()` / `state_dict()` /
+  `load_state_dict()`. Latents are now keyed by `session=` instead of one
+  shared `_latents` slot; `WAMProgram.register()` adds external programs.
+- Add `ChunkExecutionPolicy` / `ChunkDecision` with an explicit committed
+  prefix, one in-flight chunk, stale/deadline signals, queue backpressure,
+  optional fusion and typed fallback provenance.
+- Harden `AsyncPrefetcher`: completed unconsumed results are never silently
+  overwritten, add `discard()`, `replace()`, failure accessors and counters.
+  Harden `TemporalEnsembler` with `coverage()`, `has_gap()`, `try_next()`,
+  `next_batch()`, generation tracking and checkpoint hooks.
+- Add capability negotiation (`CapabilitySet`, `capability_report()`,
+  `negotiate()`, namespaced capability names) and optional `load(...,
+  require_capabilities=...)` enforcement. Correct `HTTPVLAModel` so
+  `action-chunk` is declared only when the endpoint is explicitly marked
+  `chunked=True`.
+- Add a runtime protocol and registry (`Runtime`, `RuntimeCapabilities`,
+  `RuntimeRegistry`, `runtimes`), `Node.spec()` / `Graph.node_inputs()` and
+  `Graph.describe(include_specs=True, include_digest=True)`. `ClusterRuntime`
+  no longer reads private graph fields and can delegate to externally
+  registered backends.
+- Add atomic, migratable JSON checkpoints (`nexus.checkpoint`) with RNG state,
+  step/episode counters and legacy v1/v2 compatibility in `PPOEngine` and
+  `GRPO`. Structured errors now carry node/stage/retry metadata.
+- Add `examples/contract_first.py` and v0.7 tests for state isolation, chunk
+  policy correctness, prefetch no-drop behavior, capability enforcement,
+  runtime protocol and checkpoint resume. Bump version to 0.7.0; all new APIs
+  are additive and v0.5/v0.6 calls remain valid.
+
 ## 0.6.0
 
 - Add a composable WAM layer (`nexus.wam`): `FuturePredictor`, `ActionExpert`,
