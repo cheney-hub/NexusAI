@@ -9,7 +9,8 @@ import unittest
 from argparse import Namespace
 
 from nexus import GRPO, PPO, ChunkPolicy, LocalRuntime, Policy
-from nexus.capabilities import capability_report
+from nexus import Contract, FunctionInstr, Job, Plan, VLARegistry, VLAModel
+from nexus.capabilities import CapabilityError, capability_report
 from nexus.checkpoint import CheckpointError, JsonCheckpointStore, register_migration
 from nexus.cli import _make_engine
 from nexus.wam.base import _accepts
@@ -43,6 +44,22 @@ class CapabilityTests(unittest.TestCase):
         report = capability_report(adapter=LocalRuntime(),
                                    required=("runtime.sequential",))
         self.assertTrue(report.satisfied)
+
+    def test_registered_adapter_does_not_inherit_catalogue_capabilities(self):
+        class Empty(VLAModel):
+            capabilities = ()
+
+        registry = VLARegistry()
+        registry.register("pi0", lambda: Empty())
+        with self.assertRaises(CapabilityError):
+            registry.load("pi0", require_capabilities=("rtc",), strict=True)
+
+    def test_builtin_slot_still_advertises_catalogue_capabilities(self):
+        registry = VLARegistry()
+        model = registry.load("pi0", require_capabilities=("rtc",))
+        self.assertEqual(model.name, "pi0")
+        self.assertIn("rtc", registry.last_negotiation.backend)
+        self.assertTrue(registry.last_negotiation.satisfied)
 
 
 class CheckpointTests(unittest.TestCase):
@@ -146,6 +163,37 @@ class CLITests(unittest.TestCase):
     def test_grpo_hidden_sizes_are_honoured(self):
         engine = _make_engine("grpo", 3, _args("mlp", (16,)))
         self.assertEqual(engine.hidden_sizes, (16,))
+
+    def test_linear_policy_ignores_hidden(self):
+        engine = _make_engine("ppo", 3, _args("linear", (8, 4)))
+        self.assertEqual(engine.policy_type, "linear")
+        self.assertEqual(engine.hidden_sizes, ())
+        grpo = _make_engine("grpo", 3, _args("linear", (8,)))
+        self.assertEqual(grpo.policy_type, "linear")
+        self.assertEqual(grpo.hidden_sizes, ())
+
+
+class PlanOutputTests(unittest.TestCase):
+    def test_fresh_outputs_keep_python_types(self):
+        contract = Contract("types")
+        plan = Plan.sequence("types", [FunctionInstr(lambda value: (1, 2), name="pair")],
+                             contract=contract)
+        result = Job("types", contract, plan=plan).run(0)
+        self.assertIsInstance(next(iter(result.outputs.values())), tuple)
+
+    def test_checkpoint_flattens_without_losing_live_output(self):
+        class Box:
+            def __init__(self, value):
+                self.value = value
+
+        contract = Contract("box")
+        plan = Plan.sequence("box", [FunctionInstr(lambda value: Box(2), name="mk")],
+                             contract=contract)
+        path = os.path.join(tempfile.mkdtemp(), "plan.json")
+        result = Job("box", contract, plan=plan).run(0, checkpoint=path)
+        self.assertIsInstance(next(iter(result.outputs.values())), Box)
+        stored = JsonCheckpointStore().load(path)
+        self.assertIsInstance(next(iter(stored["outputs"].values())), str)
 
 
 class WAMSignatureTests(unittest.TestCase):

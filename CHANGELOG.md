@@ -9,6 +9,13 @@ Post-tag fixes only. `v1.0.0` remains at commit `e591efb`; no history was rewrit
 - Normalise capability declarations: a bare string is one capability name (not
   one character per name), and `RuntimeCapabilities` objects are accepted by
   `capability_report()` / `negotiate()`.
+- Registry negotiation: a concrete adapter registered under a catalogue name is
+  checked against its own declared capabilities; catalogue capabilities are
+  merged only for built-in adapter slots, so an empty adapter can no longer
+  "support" backend features it does not implement.
+- Plan execution: live `Job.run()` outputs keep their original Python types
+  (tuples, custom objects); JSON flattening now happens only when a checkpoint
+  is persisted.
 - Wire `migrate()` into `JsonCheckpointStore.load()`; serialisation failures now
   raise `CheckpointError` instead of leaking `TypeError`.
 - `ChunkPolicy`: `observe()` now feeds `step()`; failed prefetches are discarded
@@ -17,8 +24,9 @@ Post-tag fixes only. `v1.0.0` remains at commit `e591efb`; no history was rewrit
 - Learning checkpoints: preserve GRPO MLP weights, keep the original
   `value_lr=None` sentinel so critic mode does not flip on load, and let
   `Policy.load()` read legacy `nexus-ppo-v1` checkpoints.
-- CLI: `--policy linear` stays linear, `--policy mlp` defaults to one 32-unit
-  hidden layer, and `--hidden` is honoured for GRPO as well.
+- CLI: `--policy linear` stays linear and ignores `--hidden`, `--policy mlp`
+  defaults to one 32-unit hidden layer, and `--hidden` is honoured for GRPO as
+  well.
 - Failed multi-child `Job.run()` now retains partial outputs in its checkpoint.
 - `__version__` compares numeric release tuples instead of raw strings.
 - `WAM` helper functions now work with positional `obs, **kwargs` callables, as

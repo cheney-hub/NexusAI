@@ -33,9 +33,11 @@ def _resolve_env(spec: str):
     raise ValueError("env must be 'toy' or 'gym:<environment-id>'")
 
 def _make_engine(algo: str, n_actions: int, args: argparse.Namespace):
-    hidden_sizes = tuple(args.hidden)
-    if args.policy == 'mlp' and not hidden_sizes:
-        hidden_sizes = (32,)
+    if args.policy == 'linear':
+        # ``--hidden`` describes the MLP; it must never silently upgrade a linear policy.
+        hidden_sizes = ()
+    else:
+        hidden_sizes = tuple(args.hidden) or (32,)
     kwargs: Dict[str, Any] = {'n_actions': n_actions, 'lr': args.lr, 'seed': args.seed}
     if algo == 'grpo':
         kwargs.update(mode='grpo', advantage='group', group_size=args.group_size, beta=args.beta, hidden_sizes=hidden_sizes)

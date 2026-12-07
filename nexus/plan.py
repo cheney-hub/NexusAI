@@ -345,7 +345,7 @@ class _ResumeRuntime:
         value = thunk()
         if name not in self.progress['completed']:
             self.progress['completed'].append(name)
-        self.progress['outputs'][name] = _json_safe(value)
+        self.progress['outputs'][name] = value
         return value
 
     def execute(self, node: Node, inputs: Dict[str, Any], ctx: Dict[str, Any]) -> Any:
@@ -760,7 +760,8 @@ class Job:
         if self.children and result.results:
             outputs = {name: item.to_dict() for name, item in result.results.items()}
         else:
-            outputs = dict(result.outputs)
+            # Keep live results type-faithful; only the persisted checkpoint is flattened.
+            outputs = _json_safe(result.outputs)
         payload = {'format': 'nexus-goal-v1' if self.children else 'nexus-task-v1', 'format_version': '1', 'plan_digest': compiled.digest, 'job': self.name, 'session': env.session.key(), 'attempt': result.attempt, 'cursor': len(result.completed), 'completed': list(result.completed), 'outputs': outputs, 'state': env.state_store.state_dict() if env.state_store is not None else {}, 'effects': env.effects.to_dict(), 'error': error}
         payload['goal' if self.children else 'task'] = self.name
         store.save(checkpoint, payload)

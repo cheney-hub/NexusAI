@@ -30,19 +30,21 @@
 | `migrate()` 是死路径；序列化失败泄漏 `TypeError` | 基础设施层 | `JsonCheckpointStore.load()` 接入 `migrate()`；`save()` 捕获 `(OSError, TypeError, ValueError)` 并包装为 `CheckpointError` |
 | `ChunkPolicy`：失败 prefetch 永久锁死、sync 异常绕过 fallback、prefetch 丢失 kwargs、`observe()` 对 `step()` 无效 | 学习层（两份报告共识） | 失败 future `discard()`；`_sync_chunk()` 包装 `InferenceError`；kwargs 透传；`step()` 以 `_last_observation` 为默认值 |
 | 学习层 checkpoint：GRPO+MLP 丢权重、PPO 加载后 `_use_critic` 翻转、`Policy.load()` 拒绝 `nexus-ppo-v1` | 学习层（两份报告共识） | 保存显式 `use_critic` 与原始 `value_lr` 哨兵；所有模式保存 MLP；`Policy.load()` 接受 PPO 格式 |
-| CLI `--policy linear` 实际为 MLP；GRPO 忽略 `--hidden` | 语义/API 层、发布层 | linear 保持 linear；mlp 默认 `(32,)`；GRPO 也透传 `hidden_sizes` |
+| CLI `--policy linear` 实际为 MLP；GRPO 忽略 `--hidden` | 语义/API 层、发布层 | linear 保持 linear 且忽略 `--hidden`；mlp 默认 `(32,)`；GRPO 也透传 `hidden_sizes` |
+| 注册到目录名下的具体 adapter 仍继承目录能力，空 adapter 被误报支持 `rtc` | 基础设施层 | `Registry.load()` 只对内置 slot 合并目录能力；已注册 adapter 以其自身声明为准 |
+| `Job.run()` 即时 outputs 被 `_json_safe` 提前扁平化，tuple/自定义对象在成功路径就丢类型 | 语义/API 层 | 运行期 `progress` 保存原值；仅在写 checkpoint 时扁平化 |
 | 多子 Job 失败 checkpoint 丢失部分 outputs | 语义/API 层 | `_write_checkpoint()` 在 `results` 为空时回退到 `result.outputs` |
 | `__version__` 字符串比较错误（`1.0.10 < 1.0.2`、pre-release 覆盖稳定版） | 发布层、基础设施层 | 改为数值 release tuple 比较 |
 | `CHANGELOG.md` 仍写 `1.0.0 (unreleased)` | 发布层 | 标记 1.0.0 已发布，新增 `1.0.1 (unreleased)` 记录 post-tag 修复 |
 
-新增 `tests/test_v101_fixes.py`：14 个回归测试覆盖以上行为。
+新增 `tests/test_v101_fixes.py`：19 个回归测试覆盖以上行为。
 
 ## 4. 明确延后（不进入本轮）
 
 | 建议 | 延后原因 |
 | --- | --- |
 | 递归化 effect 安全检查、把 CUSTOM predicate 纳入 digest、显式 join 标记 | 会拒绝此前可提升的 Job 或使既有 checkpoint digest 失效，属语义/兼容变更 |
-| 重构 capability 权威（目录声明 vs adapter 实例声明优先级） | 需先定义契约；动态适配器能力可能在构造后才知道 |
+| 重构 capability 权威（目录声明 vs adapter 实例声明优先级） | 已在 `Registry.load()` 区分内置 slot 与已注册 adapter；更完整的“构造后动态能力”契约仍需独立设计 |
 | 插件重名策略、`WAMProgram.register()` 保留名保护、`RuntimeRegistry` 默认能力收紧 | 改变现有注册行为，需弃用周期 |
 | 加锁的并发 resume 快照、`ClusterRuntime` 真正取消、saga/补偿编排 | 与“无取消语义/无分布式事务”硬约束冲突 |
 | checkpoint checksum、路径 root 收敛、统一 `checkpoint_version` | 涉及 legacy int 版本与 Windows 平台差异，需独立设计与回归 |
@@ -51,10 +53,10 @@
 
 ## 5. 验证结果
 
-- `python -B -m unittest discover -s tests -q`：**94 tests OK，1 skipped**（8 个 v0.7 兼容测试 + 14 个新增回归测试）。
-- `python -B -m pytest -q`：**93 passed, 1 skipped, 4 subtests passed**。
-- Python 3.9 grammar：`ast.parse(..., feature_version=(3,9))` 全部 46 个 `nexus/*.py` 通过。
-- 完成定义：`nexus/` 46 files / 4,263 physical lines / 3,677 non-empty lines；`__all__ = 25`；`import nexus` 后 `sys.modules` 中 `nexus.*` 子模块为 0。
+- `python -B -m unittest discover -s tests -q`：**99 tests OK，1 skipped**（8 个 v0.7 兼容测试 + 19 个新增回归测试）。
+- `python -B -m pytest -q`：**98 passed, 1 skipped, 4 subtests passed**。
+- Python 3.9 grammar：`ast.parse(..., feature_version=(3,9))` 全部 101 个 Python 文件（含 tests/examples）通过。
+- 完成定义：`nexus/` 46 files / 4,271 physical lines；`__all__ = 25`；`import nexus` 后 `sys.modules` 中 `nexus.*` 子模块为 0。
 - 示例：quickstart / plan_task / goal_dag / wam_composed / grpo_bandit / gym_ppo 均通过。
 - CLI：`check`、`check --json`、`train --env toy` 均通过。
 - Git：`v1.0.0` 保持在 `e591efb`，本轮改动位于新分支 `review/1.0.1-optimizations`，未改写历史、未打新 tag。
@@ -72,4 +74,4 @@
 
 ## 7. 结论
 
-v1.0 的架构收敛方向正确。本轮最高价值不是新增协议或模型，而是修复“状态恢复 + 失败恢复 + 接口语义一致性”。以上 10 类修复均为 thin patch、无新依赖、不改变已发布 tag；延后项均涉及兼容契约或硬约束，需要独立设计。
+v1.0 的架构收敛方向正确。本轮最高价值不是新增协议或模型，而是修复“状态恢复 + 失败恢复 + 接口语义一致性”。以上 12 类修复均为 thin patch、无新依赖、不改变已发布 tag；延后项均涉及兼容契约或硬约束，需要独立设计。
