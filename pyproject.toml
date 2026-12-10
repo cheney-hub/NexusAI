@@ -3,17 +3,39 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
+# PyPI already hosts an unrelated project named `nexusai`. Before publishing,
+# switch to an available distribution name such as `nexusai-runtime`; the import
+# package (`nexus`) and the CLI (`nexus`) stay unchanged.
 name = "nexusai"
 version = "1.0.0"
-description = "Small graph runtime with one semantic plan layer and optional learning, VLA and WAM adapters"
+description = "Stdlib-only execution layer for agents, robotics, VLA and WAM adapters"
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = []
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "cheney-hub" }]
-keywords = ["agent", "robotics", "vla", "wam", "world-action-model", "reinforcement-learning", "runtime"]
+keywords = [
+  "agent",
+  "agent-runtime",
+  "robotics",
+  "embodied-ai",
+  "robot-learning",
+  "vla",
+  "vision-language-action",
+  "wam",
+  "world-action-model",
+  "world-model",
+  "reinforcement-learning",
+  "ppo",
+  "grpo",
+  "runtime",
+]
 classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3.9",
@@ -21,6 +43,9 @@ classifiers = [
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Software Development :: Libraries :: Application Frameworks",
+  "Typing :: Typed",
 ]
 
 [project.urls]
@@ -28,6 +53,7 @@ Homepage = "https://github.com/cheney-hub/NexusAI"
 Repository = "https://github.com/cheney-hub/NexusAI"
 Issues = "https://github.com/cheney-hub/NexusAI/issues"
 Changelog = "https://github.com/cheney-hub/NexusAI/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/cheney-hub/NexusAI/tree/main/docs"
 
 [project.scripts]
 nexus = "nexus.cli:main"

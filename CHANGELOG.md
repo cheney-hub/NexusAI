@@ -53,6 +53,9 @@ Post-tag fixes only. `v1.0.0` remains at commit `e591efb`; no history was rewrit
   of silently ignoring the value.
 - Release engineering: CI also runs on `v*` tags and smoke-installs the built
   wheel; the package ships `py.typed`; stale queue/fusion docs are corrected.
+- Documentation: README now leads with a 30-second offline demo and honest
+  capability boundaries; added `CONTRIBUTING.md`, v1.0.0 release notes, a launch
+  kit and a social-preview asset.
 
 ## 1.0.0
 
