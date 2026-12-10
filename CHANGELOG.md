@@ -1,6 +1,60 @@
 # Changelog
 
-## 1.0.0 (unreleased)
+## 1.0.1 (unreleased)
+
+Post-tag fixes only. `v1.0.0` remains at commit `e591efb`; no history was rewritten.
+
+- Fix canonical import order: `import nexus.runtime.base` no longer fails with a
+  circular-import error; `LocalRuntime` is imported lazily inside `Graph.run()`.
+- Normalise capability declarations: a bare string is one capability name (not
+  one character per name), and `RuntimeCapabilities` objects are accepted by
+  `capability_report()` / `negotiate()`.
+- Registry negotiation: a concrete adapter registered under a catalogue name is
+  checked against its own declared capabilities; catalogue capabilities are
+  merged only for built-in adapter slots, so an empty adapter can no longer
+  "support" backend features it does not implement.
+- Plan execution: live `Job.run()` outputs keep their original Python types
+  (tuples, custom objects); JSON flattening now happens only when a checkpoint
+  is persisted.
+- Wire `migrate()` into `JsonCheckpointStore.load()`; serialisation failures now
+  raise `CheckpointError` instead of leaking `TypeError`.
+- `ChunkPolicy`: `observe()` now feeds `step()`; failed prefetches are discarded
+  and can be resubmitted; sync inference errors reach `fallback=`; kwargs are
+  forwarded on the prefetch path.
+- Learning checkpoints: preserve GRPO MLP weights, keep the original
+  `value_lr=None` sentinel so critic mode does not flip on load, and let
+  `Policy.load()` read legacy `nexus-ppo-v1` checkpoints.
+- CLI: `--policy linear` stays linear and ignores `--hidden`, `--policy mlp`
+  defaults to one 32-unit hidden layer, and `--hidden` is honoured for GRPO as
+  well.
+- Failed multi-child `Job.run()` now retains partial outputs in its checkpoint.
+- `__version__` compares numeric release tuples instead of raw strings.
+- `WAM` helper functions now work with positional `obs, **kwargs` callables, as
+  used in the README example. Adapter wrappers also filter keywords against the
+  wrapped signature, so observation-only callables no longer receive `future`,
+  `latents` or progressive `denoise_steps`.
+- Plan failures: `any`/`quorum`/custom parallel joins now see a failed child
+  instead of the graph aborting first; a failed child is retried on resume
+  rather than being replayed from the checkpoint as completed.
+- Plan bindings: an explicit `Bind` edge now counts as incoming and is no
+  longer shadowed by an automatic `value` edge; named single-input contracts
+  keep their mapping when bound explicitly.
+- `Policy`: Monte-Carlo returns stop at terminated episode boundaries instead
+  of leaking reward into the previous episode.
+- Checkpoints: loading non-object JSON and migrations that return a non-mapping
+  now raise `CheckpointError`; resume ignores cached failed outputs from older
+  checkpoints.
+- Capabilities: `supports()` and backend-string reports only consider `slot`
+  backends; `planned` entries are no longer advertised as available.
+- VLA: `infer_chunk()` filters unsupported keywords, and the HTTP adapter
+  accepts a per-call `timeout=`.
+- Chunking: `ChunkPolicy.reset()` clears the last action and observation;
+  `AsyncPrefetcher` / `RealtimePolicy` reject `workers != 1` explicitly instead
+  of silently ignoring the value.
+- Release engineering: CI also runs on `v*` tags and smoke-installs the built
+  wheel; the package ships `py.typed`; stale queue/fusion docs are corrected.
+
+## 1.0.0
 
 - Breaking simplification: the semantic plan layer now has one model,
   `Instr` + `Plan` + `Job`. `Action`/`Behavior` become `Plan`; `Task`/`Goal`

@@ -38,3 +38,6 @@ gym = ["gymnasium>=0.28"]
 
 [tool.setuptools.packages.find]
 include = ["nexus*"]
+
+[tool.setuptools.package-data]
+nexus = ["py.typed"]

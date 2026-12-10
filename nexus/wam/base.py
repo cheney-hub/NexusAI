@@ -93,11 +93,36 @@ def actions_as_list(value: Any) -> List[Any]:
 
 
 def _accepts(fn: Callable[..., Any], keyword: str) -> bool:
+    """Whether ``fn`` can receive ``keyword`` as a keyword argument.
+
+    A ``**kwargs`` wrapper alone is not enough: ``lambda obs, **kw`` has a
+    differently named positional parameter and rejects ``observation=``.
+    """
     try:
         params = inspect.signature(fn).parameters
     except (TypeError, ValueError):
         return False
-    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()) or keyword in params
+    if keyword in params:
+        return params[keyword].kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    has_var_keyword = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if not has_var_keyword:
+        return False
+    # ``observation=`` is the one keyword that wrapper callers substitute for
+    # a positional argument; a differently named positional parameter rejects
+    # it. Other keywords can safely travel through ``**kwargs``.
+    if keyword == "observation":
+        return not any(
+            p.kind in (inspect.Parameter.POSITIONAL_ONLY,
+                       inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            for p in params.values())
+    return True
+
+
+def _filter_kwargs(fn: Callable[..., Any], kwargs: Mapping[str, Any]) -> Dict[str, Any]:
+    """Drop keywords the wrapped callable cannot accept (no ``**kwargs``)."""
+    return {name: value for name, value in kwargs.items() if _accepts(fn, name)}
 
 
 def prediction_from(value: Any) -> WAMPrediction:
@@ -135,8 +160,9 @@ class FunctionFuturePredictor(FuturePredictor):
         self.fn, self.name = fn, name
 
     def predict_future(self, observation: Any, **kwargs: Any) -> Any:
-        return (self.fn(observation=observation, **kwargs) if _accepts(self.fn, "observation")
-                else self.fn(observation, **kwargs))
+        call = _filter_kwargs(self.fn, kwargs)
+        return (self.fn(observation=observation, **call) if _accepts(self.fn, "observation")
+                else self.fn(observation, **call))
 
 
 class FunctionActionExpert(ActionExpert):
@@ -145,9 +171,13 @@ class FunctionActionExpert(ActionExpert):
 
     def predict_actions(self, observation: Any, *, future: Any = None,
                         latents: Any = None, **kwargs: Any) -> Any:
-        return (self.fn(observation=observation, future=future, latents=latents, **kwargs)
-                if _accepts(self.fn, "observation")
-                else self.fn(observation, future=future, latents=latents, **kwargs))
+        call = _filter_kwargs(self.fn, kwargs)
+        if future is not None and _accepts(self.fn, "future"):
+            call["future"] = future
+        if latents is not None and _accepts(self.fn, "latents"):
+            call["latents"] = latents
+        return (self.fn(observation=observation, **call) if _accepts(self.fn, "observation")
+                else self.fn(observation, **call))
 
 
 class WorldActionModel:
@@ -229,7 +259,7 @@ class WAM(WorldActionModel):
         value: Any = None
         for steps in self.progressive_steps or (None,):
             call = dict(kw)
-            if steps is not None:
+            if steps is not None and _accepts(self.future.predict_future, "denoise_steps"):
                 call.setdefault("denoise_steps", steps)
             if value is not None and _accepts(self.future.predict_future, "previous"):
                 call["previous"] = value
@@ -239,9 +269,9 @@ class WAM(WorldActionModel):
     def _actions(self, o: Any, kw: Dict[str, Any], future: Any = None,
                  latents: Any = None) -> Any:
         method, call = self.action.predict_actions, dict(kw)
-        if future is not None or _accepts(method, "future"):
+        if _accepts(method, "future"):
             call["future"] = future
-        if latents is not None or _accepts(method, "latents"):
+        if _accepts(method, "latents"):
             call["latents"] = latents
         return method(o, **call)
 

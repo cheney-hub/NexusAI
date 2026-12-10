@@ -61,7 +61,7 @@ class JsonCheckpointStore:
                 os.fsync(handle.fileno())
             os.replace(str(temporary), str(destination))
             temporary = None
-        except OSError as exc:
+        except (OSError, TypeError, ValueError) as exc:
             raise CheckpointError("cannot write checkpoint %s: %s" % (destination, exc)) from exc
         finally:
             if temporary is not None and temporary.exists():
@@ -76,13 +76,20 @@ class JsonCheckpointStore:
                 data = json.load(handle)
         except (OSError, ValueError) as exc:
             raise CheckpointError("cannot read checkpoint %s: %s" % (source, exc)) from exc
-        return checkpoint_envelope(data)
+        if not isinstance(data, Mapping):
+            raise CheckpointError(
+                "checkpoint %s must contain a JSON object, got %s"
+                % (source, type(data).__name__))
+        return checkpoint_envelope(migrate(data))
 
 
 default_store = JsonCheckpointStore()
 
 
 def checkpoint_envelope(data: Mapping[str, Any]) -> Dict[str, Any]:
+    if not isinstance(data, Mapping):
+        raise CheckpointError(
+            "checkpoint data must be a mapping, got %s" % type(data).__name__)
     result = dict(data); result.setdefault("checkpoint_version", CHECKPOINT_VERSION); return result
 
 
@@ -102,6 +109,9 @@ def register_migration(format_name: str, version: str,
 
 
 def migrate(data: Mapping[str, Any]) -> Dict[str, Any]:
+    if not isinstance(data, Mapping):
+        raise CheckpointError(
+            "checkpoint data must be a mapping, got %s" % type(data).__name__)
     result = dict(data)
     seen = set()
     while True:
@@ -109,7 +119,12 @@ def migrate(data: Mapping[str, Any]) -> Dict[str, Any]:
         if key in seen or key not in _MIGRATIONS:
             return result
         seen.add(key)
-        result = dict(_MIGRATIONS[key](result))
+        migrated = _MIGRATIONS[key](result)
+        if not isinstance(migrated, Mapping):
+            raise CheckpointError(
+                "migration for %s/%s returned %s, expected a mapping"
+                % (key[0], key[1], type(migrated).__name__))
+        result = dict(migrated)
 
 
 def save(path: Any, data: Mapping[str, Any]) -> Any: return default_store.save(path, data)

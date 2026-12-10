@@ -65,7 +65,12 @@ class Registry(Generic[T]):
     def load(self, name: str, *, require_capabilities: Iterable[str] = (),
              strict: bool = True, **kwargs: Any) -> T:
         item = self.create(name, **kwargs)
-        self.last_negotiation = negotiate(adapter=item, backend_name=name,
+        # A built-in slot advertises the catalogue capabilities of the target
+        # backend. A concrete adapter registered under the same name is
+        # authoritative: merging catalogue capabilities would over-report what
+        # it actually implements (e.g. an empty adapter "supporting" rtc).
+        backend_name = name if name in self._slots else None
+        self.last_negotiation = negotiate(adapter=item, backend_name=backend_name,
                                           required=require_capabilities, strict=strict)
         return item
 

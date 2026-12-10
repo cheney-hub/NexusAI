@@ -69,22 +69,39 @@ def vla_slots() -> Tuple[str, ...]: return _slots("vla")
 def wam_slots() -> Tuple[str, ...]: return _slots("wam")
 def adapter_slots() -> Tuple[str, ...]: return tuple(n for n, s in TARGET_BACKENDS.items() if s.status == "slot" and s.category in ("vla", "wam"))
 def summary() -> Dict[str, str]: return {n: s.status for n, s in TARGET_BACKENDS.items()}
-def supports(capability_name: str) -> Tuple[str, ...]: return tuple(n for n, s in TARGET_BACKENDS.items() if capability_name in s.capabilities)
+def supports(capability_name: str) -> Tuple[str, ...]:
+    return tuple(n for n, s in TARGET_BACKENDS.items()
+                 if s.status == "slot" and capability_name in s.capabilities)
 def capability(group: str, name: str) -> str: return f"{group}.{name}"
 
 
+def _coerce_capabilities(value: Any) -> Tuple[str, ...]:
+    """Normalise a capability declaration into a tuple of names.
+
+    Handles capability objects (``to_tuple``/``as_tuple``), iterables, and a
+    bare string (one capability name, not one character per name).
+    """
+    if value is None:
+        return ()
+    for method in ("to_tuple", "as_tuple"):
+        converter = getattr(value, method, None)
+        if callable(converter):
+            return tuple(str(item) for item in converter())
+    if isinstance(value, str):
+        return (value,)
+    if isinstance(value, Iterable):
+        return tuple(str(item) for item in value)
+    return (str(value),)
+
+
 def _as_tuple(values: Optional[Iterable[str]]) -> Tuple[str, ...]:
-    return tuple(str(value) for value in values) if values else ()
+    return _coerce_capabilities(values)
 
 
 def _runtime_capabilities(runtime: Any) -> Tuple[str, ...]:
     if runtime is None:
         return ()
-    values = getattr(runtime, "capabilities", ())
-    for method in ("to_tuple", "as_tuple"):
-        if hasattr(values, method):
-            return tuple(getattr(values, method)())
-    return _as_tuple(values)
+    return _coerce_capabilities(getattr(runtime, "capabilities", ()))
 
 
 class CapabilitySet:
@@ -147,13 +164,18 @@ def capability_report(
 ) -> CapabilityReport:
     """Combine capability sources and report which required names are missing."""
     if backend is not None:
-        backend_caps = _as_tuple(getattr(backend, "capabilities", backend))
+        if isinstance(backend, str):
+            spec = TARGET_BACKENDS.get(backend)
+            backend_caps = (spec.capabilities if spec is not None and spec.status == "slot"
+                            else (backend,) if spec is None else ())
+        else:
+            backend_caps = _coerce_capabilities(getattr(backend, "capabilities", backend))
     elif backend_name is not None:
         spec = TARGET_BACKENDS.get(backend_name)
-        backend_caps = spec.capabilities if spec is not None else ()
+        backend_caps = spec.capabilities if spec is not None and spec.status == "slot" else ()
     else:
         backend_caps = ()
-    adapter_caps = _as_tuple(getattr(adapter, "capabilities", ()))
+    adapter_caps = _coerce_capabilities(getattr(adapter, "capabilities", ()))
     runtime_caps = _runtime_capabilities(runtime)
     available = CapabilitySet(adapter_caps + backend_caps + runtime_caps)
     required_tuple = _as_tuple(required)

@@ -60,6 +60,14 @@ def _is_success(value: Any) -> bool:
         return bool(value['ok'])
     return value is not None
 
+def _resumable(value: Any) -> bool:
+    """Only successful values may be replayed from a checkpoint."""
+    if isinstance(value, Result):
+        return value.ok
+    if isinstance(value, abc.Mapping) and 'ok' in value:
+        return bool(value['ok'])
+    return True
+
 def _unwrap(value: Any) -> Any:
     return value.value if isinstance(value, Result) else value
 
@@ -71,6 +79,20 @@ def _field(data: Any, name: str) -> Any:
     if hasattr(data, name):
         return getattr(data, name)
     raise ContractError('binding field %r is unavailable' % name, stage='plan', details={'field': name})
+
+def _node_value(inputs: Mapping[str, Any]) -> Any:
+    """Recover the argument for a node from its named graph inputs.
+
+    A lone ``value`` key is the canonical root input. Any other lone key is a
+    named contract input and must stay a mapping so explicit ``Bind`` edges can
+    route non-``value`` fields.
+    """
+    if 'value' in inputs:
+        return inputs['value']
+    if len(inputs) == 1:
+        key, item = next(iter(inputs.items()))
+        return {key: item}
+    return dict(inputs)
 
 class Instr(Protocol):
     name: str
@@ -139,19 +161,31 @@ class InstructionNode(Node):
         self.instruction = instruction
 
     def step(self, inputs: Dict[str, Any], ctx: Dict[str, Any]) -> Any:
-        if 'value' in inputs:
-            value = inputs['value']
-        elif len(inputs) == 1:
-            value = next(iter(inputs.values()))
-        else:
-            value = dict(inputs)
-        return self.instruction.invoke(value, env=ExecutionEnv.from_ctx(ctx))
+        return self.instruction.invoke(_node_value(inputs), env=ExecutionEnv.from_ctx(ctx))
 
     def spec(self) -> NodeSpec:
         hook = getattr(self.instruction, 'spec', None)
         if callable(hook):
             return replace(hook(), name=self.name)
         return NodeSpec(name=self.name, kind='%s.%s' % (type(self.instruction).__module__, type(self.instruction).__name__), config={'contract': self.instruction.contract.identity})
+
+
+class SafeInstructionNode(InstructionNode):
+    """Instruction node that turns a raised error into a failed result.
+
+    Parallel plans need this so the join policy (any/quorum/custom) can see
+    the failure instead of the graph aborting before the join runs.
+    """
+
+    def step(self, inputs: Dict[str, Any], ctx: Dict[str, Any]) -> Any:
+        try:
+            return super().step(inputs, ctx)
+        except Exception as exc:
+            return {'ok': False, 'value': None, 'error': _error_dict(exc)}
+
+    def spec(self) -> NodeSpec:
+        return NodeSpec(name=self.name, kind='nexus.plan.SafeInstructionNode',
+                        config={'contract': self.instruction.contract.identity})
 
 def _coerce_instr(value: Any) -> Instr:
     if isinstance(value, Node):
@@ -338,14 +372,18 @@ class _ResumeRuntime:
 
     def _execute(self, name: str, thunk: Any) -> Any:
         if name in self.completed and name in self.outputs:
-            return copy.deepcopy(self.outputs[name])
+            cached = self.outputs[name]
+            # Older checkpoints could mark a failed node completed; never replay
+            # a cached failure on resume.
+            if _resumable(cached):
+                return copy.deepcopy(cached)
         deadline = self.progress.get('deadline')
         if deadline is not None and time.monotonic() > deadline:
             raise DeadlineExceeded('deadline exceeded at node %r' % name, node=name, stage='job')
         value = thunk()
-        if name not in self.progress['completed']:
+        if _resumable(value) and name not in self.progress['completed']:
             self.progress['completed'].append(name)
-        self.progress['outputs'][name] = _json_safe(value)
+        self.progress['outputs'][name] = value
         return value
 
     def execute(self, node: Node, inputs: Dict[str, Any], ctx: Dict[str, Any]) -> Any:
@@ -381,9 +419,13 @@ class JoinNode(Node):
         if policy == Success.ANY:
             for value in values:
                 if _is_success(value):
-                    return {'result': value, 'ok': True}
-            return {'result': values[-1] if values else None, 'ok': False}
-        return {'results': values, 'ok': all((_is_success(value) for value in values))}
+                    return {'result': value, 'ok': True, 'results': values}
+            return {'result': values[-1] if values else None, 'ok': False, 'results': values}
+        if isinstance(self.success, Success):
+            ok = self.success.evaluate(values)
+        else:
+            ok = all(_is_success(value) for value in values)
+        return {'results': values, 'ok': ok}
 
     def spec(self) -> NodeSpec:
         success = self.success.to_dict() if hasattr(self.success, 'to_dict') else self.success
@@ -398,7 +440,7 @@ class JobNode(Node):
 
     def step(self, inputs: Dict[str, Any], ctx: Dict[str, Any]) -> Result:
         env = ExecutionEnv.from_ctx(ctx).child(self.job.name)
-        value = inputs['value'] if 'value' in inputs else next(iter(inputs.values())) if len(inputs) == 1 else dict(inputs)
+        value = _node_value(inputs)
         try:
             return self.job.run(value, env=env, resume=False)
         except Exception as exc:
@@ -473,7 +515,8 @@ class Plan:
                     node_name = '%s%s-%d:0-%s' % (prefix, self.name, index, instr.name)
                 else:
                     node_name = '%s%s:%d-%s' % (prefix, self.name, index, instr.name)
-                graph.add_node(InstructionNode(instr, name=node_name))
+                node_type = SafeInstructionNode if self.join is not None else InstructionNode
+                graph.add_node(node_type(instr, name=node_name))
                 fragments[name] = CompiledFragment(node_name, node_name)
         if not fragments:
             node_name = '%s%s:passthrough' % (prefix, self.name)
@@ -554,6 +597,11 @@ class Compiled:
         negotiate(adapter=provider, runtime=executor, required=self.required_capabilities.to_tuple(), strict=True)
         if isinstance(value, abc.Mapping):
             inputs = dict(value)
+            # A job with one named contract input still routes the root through
+            # the graph's canonical ``value`` input. Wrap a bare mapping so a
+            # child job bound with ``key='x'`` receives ``{'x': ...}`` intact.
+            if self.input_names == ('value',) and 'value' not in inputs:
+                inputs = {'value': inputs}
         else:
             if len(self.input_names) != 1:
                 raise ContractError('plan %r expects named inputs: %s' % (self.name, ', '.join(self.input_names)), stage='plan')
@@ -663,6 +711,7 @@ class Job:
         projector_index = 0
         for edge in self.edges:
             target = nodes[edge.target]
+            incoming[edge.target] += 1
             if edge.source in ('value', 'input'):
                 source = 'value'
             else:
@@ -672,7 +721,6 @@ class Job:
                 graph.add_node(ProjectNode(projector, edge.source_field, unwrap=True))
                 graph.connect(source, projector, key='data')
                 source = projector
-                incoming[edge.target] += 1
             graph.connect(source, target, key=edge.key)
         join_name = '%s:join' % self.name
         keys = [child.name for child in self.children]
@@ -757,7 +805,11 @@ class Job:
     def _write_checkpoint(self, checkpoint: Any, store: CheckpointStore, compiled: Compiled, env: ExecutionEnv, result: Result, error: Optional[Dict[str, Any]]) -> None:
         if checkpoint is None:
             return
-        outputs = {name: item.to_dict() for name, item in result.results.items()} if self.children else dict(result.outputs)
+        if self.children and result.results:
+            outputs = {name: item.to_dict() for name, item in result.results.items()}
+        else:
+            # Keep live results type-faithful; only the persisted checkpoint is flattened.
+            outputs = _json_safe(result.outputs)
         payload = {'format': 'nexus-goal-v1' if self.children else 'nexus-task-v1', 'format_version': '1', 'plan_digest': compiled.digest, 'job': self.name, 'session': env.session.key(), 'attempt': result.attempt, 'cursor': len(result.completed), 'completed': list(result.completed), 'outputs': outputs, 'state': env.state_store.state_dict() if env.state_store is not None else {}, 'effects': env.effects.to_dict(), 'error': error}
         payload['goal' if self.children else 'task'] = self.name
         store.save(checkpoint, payload)

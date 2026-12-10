@@ -33,12 +33,16 @@ def _resolve_env(spec: str):
     raise ValueError("env must be 'toy' or 'gym:<environment-id>'")
 
 def _make_engine(algo: str, n_actions: int, args: argparse.Namespace):
-    hidden_sizes = tuple(args.hidden) if args.policy == 'mlp' else ()
+    if args.policy == 'linear':
+        # ``--hidden`` describes the MLP; it must never silently upgrade a linear policy.
+        hidden_sizes = ()
+    else:
+        hidden_sizes = tuple(args.hidden) or (32,)
     kwargs: Dict[str, Any] = {'n_actions': n_actions, 'lr': args.lr, 'seed': args.seed}
     if algo == 'grpo':
-        kwargs.update(mode='grpo', advantage='group', group_size=args.group_size, beta=args.beta)
+        kwargs.update(mode='grpo', advantage='group', group_size=args.group_size, beta=args.beta, hidden_sizes=hidden_sizes)
     else:
-        kwargs.update(mode='ppo', advantage='gae', gamma=args.gamma, epochs=args.epochs, minibatch_size=args.minibatch, value_lr=args.value_lr, normalize_advantage=not args.no_normalize_advantage, ent_coef=args.ent_coef, hidden_sizes=hidden_sizes or (32,))
+        kwargs.update(mode='ppo', advantage='gae', gamma=args.gamma, epochs=args.epochs, minibatch_size=args.minibatch, value_lr=args.value_lr, normalize_advantage=not args.no_normalize_advantage, ent_coef=args.ent_coef, hidden_sizes=hidden_sizes)
     try:
         from .learning.engine import Policy
     except ImportError:
@@ -50,7 +54,7 @@ def _make_engine(algo: str, n_actions: int, args: argparse.Namespace):
             pass
     if algo == 'grpo':
         from .learning.grpo import GRPO
-        return GRPO(n_actions=n_actions, lr=args.lr, group_size=args.group_size, beta=args.beta, seed=args.seed)
+        return GRPO(n_actions=n_actions, lr=args.lr, group_size=args.group_size, beta=args.beta, seed=args.seed, hidden_sizes=hidden_sizes)
     from .learning.ppo_engine import PPOEngine
     return PPOEngine(n_actions=n_actions, lr=args.lr, gamma=args.gamma, epochs=args.epochs, minibatch_size=args.minibatch, value_lr=args.value_lr, normalize_advantage=not args.no_normalize_advantage, ent_coef=args.ent_coef, hidden_sizes=hidden_sizes, seed=args.seed)
 

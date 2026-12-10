@@ -10,8 +10,8 @@ from .base import WAMPrediction, _is_number, actions_as_list
 class AsyncPrefetcher:
     """One in-flight inference job; no queue, replacement or cancellation API."""
     def __init__(self, infer: Optional[Callable[..., Any]] = None, *, workers: int = 1) -> None:
-        if workers < 1:
-            raise ValueError("workers must be at least 1")
+        if workers != 1:
+            raise ValueError("AsyncPrefetcher is single-worker; workers must be 1")
         self.infer = infer if callable(infer) else None
         self._pool = ThreadPoolExecutor(max_workers=1)
         self._future: Optional[Future] = None
@@ -46,11 +46,12 @@ class AsyncPrefetcher:
         else:
             if self.infer is None:
                 raise RuntimeError("no inference callable configured for this prefetcher")
-            payload = args[0] if args else kwargs.pop("observation", None)
-            size = kwargs.pop("chunk_size", None)
+            options = dict(kwargs)
+            payload = args[0] if args else options.pop("observation", None)
+            size = options.pop("chunk_size", None)
             infer = self.infer
             def job() -> Any:
-                value = infer(payload)
+                value = infer(payload, **options)
                 return list(value)[: int(size)] if size is not None else value
         self._submissions += 1
         self._future = self._pool.submit(job)
@@ -267,10 +268,10 @@ class ChunkPolicy:
         self.prefetcher.submit(observation, chunk_size=self.chunk_size, **kwargs)
     def _needs_submission(self, now: float) -> bool:
         return self.prefetcher is not None and not self.prefetcher.busy()
-    def _submit(self, observation: Any, now: float) -> None:
+    def _submit(self, observation: Any, now: float, **kwargs: Any) -> None:
         if self.prefetcher is None or self.prefetcher.busy():
             return
-        self.prefetcher.submit(observation, chunk_size=self.chunk_size)
+        self.prefetcher.submit(observation, chunk_size=self.chunk_size, **kwargs)
         self._submit_time, self._source = now, "submitted"
         self.stats["new_chunk"] += 1
     def _take_chunk(self, now: float) -> List[Any]:
@@ -281,7 +282,12 @@ class ChunkPolicy:
         self._submit_time, self._source = now, "chunk"
         return chunk[: self.chunk_size]
     def _sync_chunk(self, observation: Any, **kwargs: Any) -> List[Any]:
-        chunk = _as_actions(self._predict(observation, **kwargs))
+        try:
+            chunk = _as_actions(self._predict(observation, **kwargs))
+        except InferenceError:
+            raise
+        except Exception as exc:
+            raise InferenceError("inference failed", stage="chunk") from exc
         if not chunk:
             raise InferenceError("inference returned no actions", stage="chunk")
         self.stats["sync"] += 1
@@ -298,6 +304,7 @@ class ChunkPolicy:
         return ChunkDecision(action, self._source, self._committed,
                              bool(self.prefetcher is not None and self.prefetcher.busy()), False)
     def step(self, observation: Any = None, **kwargs: Any) -> ChunkDecision:
+        observation = self._last_observation if observation is None else observation
         now = time.monotonic()
         stale = self._is_stale(now)
         if stale:
@@ -312,10 +319,12 @@ class ChunkPolicy:
                 try:
                     self.ensemble._add_actions(self._take_chunk(now))
                     action = self.ensemble.next()
-                except (InferenceError, StopIteration):
+                except (InferenceError, StopIteration) as exc:
+                    if isinstance(exc, InferenceError) and self.prefetcher is not None:
+                        self.prefetcher.discard()
                     action = None
             elif self._needs_submission(now):
-                self._submit(observation, now)
+                self._submit(observation, now, **kwargs)
             if action is None:
                 in_flight = bool(self.prefetcher is not None and self.prefetcher.busy())
                 if in_flight:
@@ -329,8 +338,7 @@ class ChunkPolicy:
                                          self._committed, False, stale, fallback=True)
             decision = self._commit(action)
             decision.stale = stale
-        if observation is not None:
-            self._last_observation = observation
+        self._last_observation = observation
         return decision
     def act(self, observation: Any = None, **kwargs: Any) -> Any:
         return self.step(observation, **kwargs).action
@@ -339,6 +347,7 @@ class ChunkPolicy:
         if self.prefetcher is not None:
             self.prefetcher.discard()
         self._committed, self._submit_time, self._source = 0, None, "empty"
+        self._last_action, self._last_observation = None, None
     def close(self) -> None:
         if self.prefetcher is not None:
             self.prefetcher.close()
@@ -354,6 +363,8 @@ class RealtimePolicy(ChunkPolicy):
                  infer: Optional[Callable[[Any], Any]] = None,
                  stale_after: Optional[float] = None,
                  fallback: Optional[Callable[[Any], Any]] = None) -> None:
+        if workers != 1:
+            raise ValueError("RealtimePolicy is single-worker; workers must be 1")
         if infer is None and model is not None:
             def infer(observation: Any, **kwargs: Any) -> Any:
                 value = (model.predict(observation, **kwargs) if hasattr(model, "predict")
