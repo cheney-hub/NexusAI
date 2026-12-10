@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NexusAI social preview</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; width: 1280px; height: 640px; overflow: hidden; }
+  body {
+    font-family: "Segoe UI", Inter, system-ui, -apple-system, sans-serif;
+    background: #080c18;
+    color: #e8edf7;
+  }
+  .card {
+    position: relative;
+    width: 1280px;
+    height: 640px;
+    overflow: hidden;
+    background:
+      radial-gradient(900px 500px at 12% -10%, rgba(94, 234, 212, 0.16), transparent 60%),
+      radial-gradient(700px 500px at 100% 110%, rgba(129, 140, 248, 0.20), transparent 62%),
+      linear-gradient(135deg, #080c18 0%, #0b1224 55%, #0d1430 100%);
+  }
+  .grid {
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(255,255,255,0.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,255,255,0.035) 1px, transparent 1px);
+    background-size: 64px 64px;
+    mask-image: radial-gradient(circle at 50% 40%, #000 35%, transparent 85%);
+  }
+  .content {
+    position: absolute;
+    left: 64px;
+    top: 54px;
+    width: 700px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+    color: #f4f7ff;
+  }
+  .brand svg { display: block; }
+  h1 {
+    margin: 42px 0 0;
+    font-size: 70px;
+    line-height: 1.03;
+    letter-spacing: -2.4px;
+    font-weight: 800;
+    color: #f6f8ff;
+  }
+  h1 span {
+    background: linear-gradient(90deg, #5eead4 0%, #93c5fd 55%, #a5b4fc 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .sub {
+    margin: 26px 0 0;
+    font-size: 25px;
+    font-weight: 500;
+    letter-spacing: 0.1px;
+    color: #aab6d3;
+  }
+  .sub b { color: #dbe4f8; font-weight: 600; }
+  .chips {
+    display: flex;
+    gap: 10px;
+    margin-top: 38px;
+    flex-wrap: wrap;
+  }
+  .chips span {
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.2px;
+    color: #c7d2ea;
+    padding: 9px 14px;
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.55);
+  }
+  .chips span:first-child {
+    color: #062a27;
+    background: #5eead4;
+    border-color: #5eead4;
+  }
+  .diagram {
+    position: absolute;
+    right: 62px;
+    top: 52px;
+    width: 390px;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .node {
+    position: relative;
+    border-radius: 18px;
+    padding: 18px 22px;
+    background: linear-gradient(160deg, rgba(30, 41, 59, 0.94), rgba(15, 23, 42, 0.94));
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+  }
+  .node b {
+    display: block;
+    font-size: 27px;
+    letter-spacing: -0.4px;
+    color: #f1f5ff;
+  }
+  .node small {
+    display: block;
+    margin-top: 4px;
+    font-size: 15px;
+    color: #94a3b8;
+    letter-spacing: 0.2px;
+  }
+  .node::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 16px;
+    bottom: 16px;
+    width: 4px;
+    border-radius: 4px;
+    background: #5eead4;
+  }
+  .n2::before { background: #7dd3fc; }
+  .n3::before { background: #93c5fd; }
+  .n4::before { background: #a5b4fc; }
+  .link {
+    width: 2px;
+    height: 26px;
+    margin: 0 auto;
+    background: linear-gradient(180deg, rgba(94, 234, 212, 0.7), rgba(165, 180, 252, 0.55));
+    position: relative;
+  }
+  .link::after {
+    content: "";
+    position: absolute;
+    left: -4px;
+    bottom: -1px;
+    width: 10px;
+    height: 10px;
+    border-right: 2px solid rgba(165, 180, 252, 0.75);
+    border-bottom: 2px solid rgba(165, 180, 252, 0.75);
+    transform: rotate(45deg);
+  }
+  .footer {
+    position: absolute;
+    left: 64px;
+    right: 62px;
+    bottom: 42px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 16px;
+    letter-spacing: 0.2px;
+    color: #7f8cab;
+  }
+  .footer .repo { color: #cbd5e1; font-weight: 600; }
+  .footer .repo span { color: #5eead4; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="grid"></div>
+
+    <div class="content">
+      <div class="brand">
+        <svg width="38" height="38" viewBox="0 0 38 38" fill="none" aria-hidden="true">
+          <path d="M8 29V15L19 8L30 15V29" stroke="#5eead4" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="8" cy="29" r="3.4" fill="#5eead4"/>
+          <circle cx="30" cy="29" r="3.4" fill="#a5b4fc"/>
+          <circle cx="19" cy="8" r="3.4" fill="#93c5fd"/>
+          <circle cx="19" cy="19" r="3.4" fill="#e2e8f0"/>
+          <path d="M19 8V19M19 19L8 29M19 19L30 29" stroke="rgba(226,232,240,0.55)" stroke-width="1.6"/>
+        </svg>
+        NexusAI
+      </div>
+
+      <h1>One execution layer<br>for agents, robots,<br><span>VLA &amp; WAM.</span></h1>
+
+      <p class="sub"><b>Instr &rarr; Plan &rarr; Job</b> &rarr; one Graph Runtime</p>
+
+      <div class="chips">
+        <span>stdlib only</span>
+        <span>Python 3.9&ndash;3.13</span>
+        <span>zero mandatory deps</span>
+        <span>MIT</span>
+      </div>
+    </div>
+
+    <div class="diagram">
+      <div class="node n1"><b>Instr</b><small>typed callable leaf</small></div>
+      <div class="link"></div>
+      <div class="node n2"><b>Plan</b><small>steps + Bind edges</small></div>
+      <div class="link"></div>
+      <div class="node n3"><b>Job</b><small>retry &middot; checkpoint &middot; resume</small></div>
+      <div class="link"></div>
+      <div class="node n4"><b>Graph</b><small>Local / Cluster / injected</small></div>
+    </div>
+
+    <div class="footer">
+      <div class="repo"><span>&#9679;</span> github.com/cheney-hub/NexusAI</div>
+      <div>Build once. Train anywhere. Deploy everywhere.</div>
+    </div>
+  </div>
+</body>
+</html>
