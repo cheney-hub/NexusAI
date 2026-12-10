@@ -69,7 +69,9 @@ def vla_slots() -> Tuple[str, ...]: return _slots("vla")
 def wam_slots() -> Tuple[str, ...]: return _slots("wam")
 def adapter_slots() -> Tuple[str, ...]: return tuple(n for n, s in TARGET_BACKENDS.items() if s.status == "slot" and s.category in ("vla", "wam"))
 def summary() -> Dict[str, str]: return {n: s.status for n, s in TARGET_BACKENDS.items()}
-def supports(capability_name: str) -> Tuple[str, ...]: return tuple(n for n, s in TARGET_BACKENDS.items() if capability_name in s.capabilities)
+def supports(capability_name: str) -> Tuple[str, ...]:
+    return tuple(n for n, s in TARGET_BACKENDS.items()
+                 if s.status == "slot" and capability_name in s.capabilities)
 def capability(group: str, name: str) -> str: return f"{group}.{name}"
 
 
@@ -164,12 +166,13 @@ def capability_report(
     if backend is not None:
         if isinstance(backend, str):
             spec = TARGET_BACKENDS.get(backend)
-            backend_caps = spec.capabilities if spec is not None else (backend,)
+            backend_caps = (spec.capabilities if spec is not None and spec.status == "slot"
+                            else (backend,) if spec is None else ())
         else:
             backend_caps = _coerce_capabilities(getattr(backend, "capabilities", backend))
     elif backend_name is not None:
         spec = TARGET_BACKENDS.get(backend_name)
-        backend_caps = spec.capabilities if spec is not None else ()
+        backend_caps = spec.capabilities if spec is not None and spec.status == "slot" else ()
     else:
         backend_caps = ()
     adapter_caps = _coerce_capabilities(getattr(adapter, "capabilities", ()))

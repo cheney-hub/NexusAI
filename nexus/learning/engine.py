@@ -379,7 +379,9 @@ class Policy:
             return advantages, [a + v for a, v in zip(advantages, values)]
         result, running = [0.0] * len(transitions), 0.0
         for index in range(len(transitions) - 1, -1, -1):
-            running = rewards[index] + self.gamma * running
+            # A terminated transition ends its episode: returns must not leak
+            # into the previous episode in a multi-episode batch.
+            running = rewards[index] + (0.0 if terminated_flags[index] else self.gamma * running)
             result[index] = running
         if self.advantage == "mc":
             advantages = [r - (self.value.value(s) if self._use_critic else self.baseline) for r, s in zip(result, states)]

@@ -10,8 +10,8 @@ from .base import WAMPrediction, _is_number, actions_as_list
 class AsyncPrefetcher:
     """One in-flight inference job; no queue, replacement or cancellation API."""
     def __init__(self, infer: Optional[Callable[..., Any]] = None, *, workers: int = 1) -> None:
-        if workers < 1:
-            raise ValueError("workers must be at least 1")
+        if workers != 1:
+            raise ValueError("AsyncPrefetcher is single-worker; workers must be 1")
         self.infer = infer if callable(infer) else None
         self._pool = ThreadPoolExecutor(max_workers=1)
         self._future: Optional[Future] = None
@@ -347,6 +347,7 @@ class ChunkPolicy:
         if self.prefetcher is not None:
             self.prefetcher.discard()
         self._committed, self._submit_time, self._source = 0, None, "empty"
+        self._last_action, self._last_observation = None, None
     def close(self) -> None:
         if self.prefetcher is not None:
             self.prefetcher.close()
@@ -362,6 +363,8 @@ class RealtimePolicy(ChunkPolicy):
                  infer: Optional[Callable[[Any], Any]] = None,
                  stale_after: Optional[float] = None,
                  fallback: Optional[Callable[[Any], Any]] = None) -> None:
+        if workers != 1:
+            raise ValueError("RealtimePolicy is single-worker; workers must be 1")
         if infer is None and model is not None:
             def infer(observation: Any, **kwargs: Any) -> Any:
                 value = (model.predict(observation, **kwargs) if hasattr(model, "predict")

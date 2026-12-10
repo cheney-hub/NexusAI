@@ -6,7 +6,12 @@ from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
 from ..capabilities import vla_slots
 from ..registry import SlotRegistry
 from ..state import StatefulMixin
-from ..wam.base import actions_as_list
+from ..wam.base import _accepts, actions_as_list
+
+
+def _infer_kwargs(model: Any, kwargs: Mapping[str, Any]) -> Dict[str, Any]:
+    """Keep only keywords the concrete ``infer`` implementation accepts."""
+    return {name: value for name, value in kwargs.items() if _accepts(model.infer, name)}
 
 
 class ActionChunk:
@@ -37,7 +42,7 @@ class VLAModel(StatefulMixin):
         raise NotImplementedError(f"{type(self).__name__}.infer() is not implemented")
 
     def infer_chunk(self, observation: Any, **kwargs: Any) -> ActionChunk:
-        return ActionChunk([self.infer(observation, **kwargs)])
+        return ActionChunk([self.infer(observation, **_infer_kwargs(self, kwargs))])
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(name={self.name!r})"
@@ -90,12 +95,13 @@ class HTTPVLA(VLAModel):
             payload.setdefault("unnorm_key", self.unnorm_key)
         return payload
 
-    def infer(self, observation: Any) -> Any:
+    def infer(self, observation: Any, timeout: Optional[float] = None) -> Any:
         body = json.dumps(self._payload(observation), ensure_ascii=False).encode("utf-8")
         request = urllib.request.Request(
             self.endpoint, data=body, headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(request, timeout=self._TIMEOUT) as response:
+            with urllib.request.urlopen(
+                    request, timeout=self._TIMEOUT if timeout is None else float(timeout)) as response:
                 data = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
@@ -114,7 +120,8 @@ class HTTPVLA(VLAModel):
     def infer_chunk(self, observation: Any, **kwargs: Any) -> ActionChunk:
         if not self.chunked:
             return super().infer_chunk(observation, **kwargs)
-        return ActionChunk(actions_as_list(self.infer(observation, **kwargs))[: self._CHUNK_SIZE])
+        call = _infer_kwargs(self, kwargs)
+        return ActionChunk(actions_as_list(self.infer(observation, **call))[: self._CHUNK_SIZE])
 
 Factory = Callable[..., VLAModel]
 BUILTIN_SLOTS = vla_slots()

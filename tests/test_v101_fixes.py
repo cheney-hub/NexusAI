@@ -1,5 +1,6 @@
 """Post-v1.0.0 regression tests for low-risk correctness fixes."""
 
+import json
 import os
 import subprocess
 import sys
@@ -9,10 +10,13 @@ import unittest
 from argparse import Namespace
 
 from nexus import GRPO, PPO, ChunkPolicy, LocalRuntime, Policy
-from nexus import Contract, FunctionInstr, Job, Plan, VLARegistry, VLAModel
-from nexus.capabilities import CapabilityError, capability_report
+from nexus import (Bind, ComposedWAM, Contract, FunctionActionExpert, FunctionFuturePredictor,
+                   FunctionInstr, FunctionVLAModel, Job, Plan, Success, VLARegistry, VLAModel,
+                   WAMProgram)
+from nexus.capabilities import CapabilityError, capability_report, supports
 from nexus.checkpoint import CheckpointError, JsonCheckpointStore, register_migration
 from nexus.cli import _make_engine
+from nexus.wam import RealtimePolicy
 from nexus.wam.base import _accepts
 from nexus.wam.chunk import AsyncPrefetcher
 
@@ -61,6 +65,12 @@ class CapabilityTests(unittest.TestCase):
         self.assertIn("rtc", registry.last_negotiation.backend)
         self.assertTrue(registry.last_negotiation.satisfied)
 
+    def test_planned_backend_is_not_negotiable(self):
+        report = capability_report(backend_name="rlinf",
+                                   required=("distributed-training",))
+        self.assertFalse(report.satisfied)
+        self.assertNotIn("rlinf", supports("distributed-training"))
+
 
 class CheckpointTests(unittest.TestCase):
     def test_migration_runs_on_load(self):
@@ -76,6 +86,22 @@ class CheckpointTests(unittest.TestCase):
         path = os.path.join(tempfile.mkdtemp(), "bad.json")
         with self.assertRaises(CheckpointError):
             store.save(path, {"bad": object()})
+
+    def test_non_mapping_checkpoint_is_rejected(self):
+        path = os.path.join(tempfile.mkdtemp(), "list.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump([1, 2], handle)
+        with self.assertRaisesRegex(CheckpointError, "JSON object"):
+            JsonCheckpointStore().load(path)
+
+    def test_migration_must_return_a_mapping(self):
+        register_migration("bad-migration-v101", "1",
+                           lambda data: ["not", "a", "mapping"])
+        store = JsonCheckpointStore()
+        path = os.path.join(tempfile.mkdtemp(), "migrate-bad.json")
+        store.save(path, {"format": "bad-migration-v101", "format_version": "1"})
+        with self.assertRaisesRegex(CheckpointError, "expected a mapping"):
+            store.load(path)
 
 
 class ChunkPolicyTests(unittest.TestCase):
@@ -201,6 +227,172 @@ class WAMSignatureTests(unittest.TestCase):
         self.assertFalse(_accepts(lambda obs, **kw: None, "observation"))
         self.assertTrue(_accepts(lambda **kw: None, "observation"))
         self.assertTrue(_accepts(lambda observation, **kw: None, "observation"))
+
+    def test_observation_only_action_expert(self):
+        expert = FunctionActionExpert(lambda observation: [[1.0]])
+        self.assertEqual(expert.predict_actions({"image": 1}), [[1.0]])
+
+    def test_progressive_steps_do_not_leak_into_observation_only_adapters(self):
+        wam = ComposedWAM(
+            FunctionFuturePredictor(lambda observation: {"latents": [1.0]}),
+            FunctionActionExpert(lambda observation: [[0.5]]),
+            progressive_steps=(2, 4),
+        )
+        prediction = wam.predict({"image": [[0]]}, program=WAMProgram.JOINT)
+        self.assertEqual(prediction.actions, [[0.5]])
+        self.assertEqual(prediction.metadata["progressive_steps"], [2, 4])
+
+    def test_action_expert_receives_future_and_latents_when_declared(self):
+        seen = {}
+
+        def action(observation, future=None, latents=None):
+            seen.update(future=future, latents=latents)
+            return [[1.0]]
+
+        expert = FunctionActionExpert(action)
+        expert.predict_actions({"image": 1}, future={"latents": [2.0]},
+                               latents=[3.0])
+        self.assertEqual(seen, {"future": {"latents": [2.0]}, "latents": [3.0]})
+
+
+class PlanSemanticsTests(unittest.TestCase):
+    def _contract(self):
+        return Contract("c", inputs={"value": "int"}, outputs={"value": "int"})
+
+    def _pair(self, failing):
+        contract = self._contract()
+
+        def ok(value):
+            return value + 1
+
+        def bad(value):
+            raise RuntimeError("boom")
+
+        left = Job("left", contract, plan=Plan.sequence(
+            "left", [FunctionInstr(ok, contract=contract, name="left")],
+            contract=contract))
+        right_fn = bad if failing else ok
+        right = Job("right", contract, plan=Plan.sequence(
+            "right", [FunctionInstr(right_fn, contract=contract, name="right")],
+            contract=contract))
+        return left, right
+
+    def test_parallel_any_reaches_join_on_child_failure(self):
+        left, right = self._pair(failing=True)
+        job = Job.parallel("goal", self._contract(), (left, right),
+                           success=Success.any())
+        result = job.run(1)
+        self.assertTrue(result.ok)
+        self.assertFalse(result.results["right"].ok)
+        self.assertTrue(result.results["left"].ok)
+
+    def test_parallel_quorum_reaches_join_on_child_failure(self):
+        left, right = self._pair(failing=True)
+        job = Job.parallel("goal", self._contract(), (left, right),
+                           success=Success.quorum(1))
+        self.assertTrue(job.run(1).ok)
+
+    def test_parallel_all_reports_failure_without_raising(self):
+        left, right = self._pair(failing=True)
+        job = Job.parallel("goal", self._contract(), (left, right),
+                           success=Success.all())
+        self.assertFalse(job.run(1).ok)
+
+    def test_instruction_parallel_join_captures_failure(self):
+        contract = self._contract()
+
+        def ok(value):
+            return value + 1
+
+        def bad(value):
+            raise RuntimeError("boom")
+
+        for policy in (Success.any(), Success.quorum(1), Success.all()):
+            with self.subTest(policy=policy.policy):
+                plan = Plan.parallel(
+                    "p", (FunctionInstr(ok, contract=contract, name="ok"),
+                          FunctionInstr(bad, contract=contract, name="bad")),
+                    join=policy, contract=contract)
+                expected = policy.policy != Success.ALL
+                self.assertEqual(Job("p", contract, plan=plan).run(1).ok,
+                                 expected)
+
+    def test_failed_child_is_retried_on_resume(self):
+        contract = self._contract()
+        calls = [0]
+
+        def flaky(value):
+            calls[0] += 1
+            if calls[0] == 1:
+                raise RuntimeError("boom")
+            return value + 1
+
+        stable = Job("stable", contract, plan=Plan.sequence(
+            "stable", [FunctionInstr(lambda value: value + 1,
+                                     contract=contract, name="stable")],
+            contract=contract))
+        flaky_job = Job("flaky", contract, plan=Plan.sequence(
+            "flaky", [FunctionInstr(flaky, contract=contract, name="flaky")],
+            contract=contract))
+        goal = Job.parallel("goal", contract, (stable, flaky_job),
+                            success=Success.all())
+        path = os.path.join(tempfile.mkdtemp(), "goal.json")
+        self.assertFalse(goal.run(1, checkpoint=path).ok)
+        resumed = goal.run(1, checkpoint=path, resume=True)
+        self.assertTrue(resumed.ok)
+        self.assertEqual(calls[0], 2)
+
+    def test_explicit_bind_edge_is_not_overwritten_by_value_edge(self):
+        contract = Contract("x", inputs={"x": "int"}, outputs={"x": "int"})
+        left = Job("a", contract, plan=Plan.sequence(
+            "a", [FunctionInstr(lambda data: {"x": data["x"] + 1},
+                                contract=contract, name="a")], contract=contract))
+        right = Job("b", contract, plan=Plan.sequence(
+            "b", [FunctionInstr(lambda data: {"x": data["x"] * 2},
+                                contract=contract, name="b")], contract=contract))
+        goal = Job("g", contract, children=(left, right),
+                   edges=(Bind(source="value", target="b", key="x"),),
+                   success=Success.any())
+        result = goal.run(3)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.results["b"].value, {"x": 6})
+        self.assertEqual(
+            [edge for edge in goal.compile().describe()["edges"]
+             if edge["to"] == "b"],
+            [{"from": "value", "to": "b", "key": "x"}])
+
+
+class LearningReturnTests(unittest.TestCase):
+    def test_mc_returns_stop_at_episode_boundary(self):
+        policy = Policy(n_actions=2, advantage="mc", gamma=0.9, seed=1)
+        transitions = [((0.1,), 0, 0.5, 2.0), ((0.2,), 0, 0.5, 1.0)]
+        _, returns = policy._flat_advantages(
+            transitions, [(0.1,), (0.2,)], [True, True])
+        self.assertEqual(returns, [2.0, 1.0])
+
+
+class VLAChunkTests(unittest.TestCase):
+    def test_infer_chunk_drops_unsupported_kwargs(self):
+        model = FunctionVLAModel(lambda observation: [1.0])
+        chunk = model.infer_chunk({"image": 1}, timeout=0.1)
+        self.assertEqual(chunk.next(), [1.0])
+
+
+class ChunkResetTests(unittest.TestCase):
+    def test_reset_clears_last_action(self):
+        policy = ChunkPolicy(lambda obs: [[9.0]], prefetch=False)
+        policy.step({"image": 1})
+        policy.infer = None
+        policy.reset()
+        self.assertIsNone(policy.step({"image": 1}).action)
+
+    def test_prefetcher_rejects_multiple_workers(self):
+        with self.assertRaises(ValueError):
+            AsyncPrefetcher(workers=4)
+
+    def test_realtime_policy_rejects_zero_workers(self):
+        with self.assertRaises(ValueError):
+            RealtimePolicy(lambda obs: obs, workers=0)
 
 
 if __name__ == "__main__":

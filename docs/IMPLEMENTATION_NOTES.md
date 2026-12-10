@@ -112,9 +112,11 @@ factory. The seven `WAMProgram` values make the interaction graph explicit:
 - `idm` / `fdm`: action-only or future-only paths
 - `fast`: cached latents skip the expensive future branch
 
-`progressive_steps=(2, 4)` forwards the coarse result as `previous` and passes
-`denoise_steps` to each pass. This is a control/interface-level implementation
-of hierarchical inference, not a diffusion solver.
+`progressive_steps=(2, 4)` forwards the coarse result as `previous` when the
+future predictor accepts it and passes `denoise_steps` only to adapters whose
+signature supports it. Observation-only callables keep working unchanged. This
+is a control/interface-level implementation of hierarchical inference, not a
+diffusion solver.
 
 ### 2. Real-time chunking is explicit
 
@@ -174,13 +176,15 @@ the old "infer without a warm latent" behavior and records the fallback in
 
 ### 3. One in-flight chunk, observable fallback
 
-`AsyncPrefetcher.submit()` could previously overwrite a completed but
-unconsumed future. v0.7 makes that explicit: consume with `take()`, drop with
-`discard()`, or opt into `replace=True`. `TemporalEnsembler.pending()` can be
-positive while a future chunk leaves the current tick uncovered, so `coverage()`
-and `try_next()` are now the safe real-time APIs. `ChunkExecutionPolicy`
-combines these primitives with a committed prefix, stale/deadline detection,
-`max_queue` backpressure, fusion and a typed `ChunkDecision`.
+`AsyncPrefetcher.submit()` refuses to overwrite a pending or completed future:
+consume with `take()` or drop with `discard()`. It is deliberately a single
+in-flight job with one worker; there is no queue, `replace` flag, cancellation
+or `max_queue` backpressure API. `TemporalEnsembler.pending()` can be positive
+while a future chunk leaves the current tick uncovered, so `coverage()` and
+`try_next()` are the safe real-time APIs. `ChunkPolicy` combines the prefetcher
+and ensembler with a committed prefix, stale/deadline detection, soft fallback
+and a typed `ChunkDecision`; its `fused` field stays `False` because this layer
+does not mix chunks from separate models.
 
 ### 4. Capability strings are negotiable, not decorative
 

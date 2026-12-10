@@ -75,3 +75,32 @@
 ## 7. 结论
 
 v1.0 的架构收敛方向正确。本轮最高价值不是新增协议或模型，而是修复“状态恢复 + 失败恢复 + 接口语义一致性”。以上 12 类修复均为 thin patch、无新依赖、不改变已发布 tag；延后项均涉及兼容契约或硬约束，需要独立设计。
+
+## 8. 1.0.1 follow-up fixes (post-review)
+
+This pass re-checked the remaining external-review items against the branch and
+closed the still-reproducible cases:
+
+- WAM adapter wrappers filter keywords against the wrapped signature; progressive
+  `denoise_steps`/`previous` no longer leak into observation-only callables.
+- Parallel plans use failure-capturing instruction nodes, so `any`/`quorum`/custom
+  joins run instead of aborting on the first raised child.
+- Resume retries failed children; older checkpoints that cached a failed output as
+  completed are no longer trusted.
+- Explicit `Bind` edges count as incoming and survive automatic value edges; named
+  single-input contracts keep their mapping when bound explicitly.
+- Monte-Carlo returns stop at terminated episode boundaries.
+- Non-object JSON checkpoints and migrations returning non-mappings raise
+  `CheckpointError`.
+- `supports()` and backend-string capability reports exclude `planned` backends.
+- `infer_chunk()` filters unsupported kwargs; the HTTP VLA adapter accepts a
+  per-call timeout.
+- `ChunkPolicy.reset()` clears cached action/observation; `workers != 1` is
+  rejected by `AsyncPrefetcher` and `RealtimePolicy`.
+- Release engineering: CI runs on `v*` tags, smoke-installs the wheel, and the
+  package ships `py.typed`. Stale `replace=True`/`max_queue`/fusion wording in
+  `docs/IMPLEMENTATION_NOTES.md` was corrected.
+
+Verification after this pass: `unittest` 116 tests OK / 1 skipped; `pytest`
+115 passed / 1 skipped / 7 subtests passed; Python 3.9 grammar passes; CLI and
+offline examples pass.

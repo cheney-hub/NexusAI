@@ -30,7 +30,29 @@ Post-tag fixes only. `v1.0.0` remains at commit `e591efb`; no history was rewrit
 - Failed multi-child `Job.run()` now retains partial outputs in its checkpoint.
 - `__version__` compares numeric release tuples instead of raw strings.
 - `WAM` helper functions now work with positional `obs, **kwargs` callables, as
-  used in the README example.
+  used in the README example. Adapter wrappers also filter keywords against the
+  wrapped signature, so observation-only callables no longer receive `future`,
+  `latents` or progressive `denoise_steps`.
+- Plan failures: `any`/`quorum`/custom parallel joins now see a failed child
+  instead of the graph aborting first; a failed child is retried on resume
+  rather than being replayed from the checkpoint as completed.
+- Plan bindings: an explicit `Bind` edge now counts as incoming and is no
+  longer shadowed by an automatic `value` edge; named single-input contracts
+  keep their mapping when bound explicitly.
+- `Policy`: Monte-Carlo returns stop at terminated episode boundaries instead
+  of leaking reward into the previous episode.
+- Checkpoints: loading non-object JSON and migrations that return a non-mapping
+  now raise `CheckpointError`; resume ignores cached failed outputs from older
+  checkpoints.
+- Capabilities: `supports()` and backend-string reports only consider `slot`
+  backends; `planned` entries are no longer advertised as available.
+- VLA: `infer_chunk()` filters unsupported keywords, and the HTTP adapter
+  accepts a per-call `timeout=`.
+- Chunking: `ChunkPolicy.reset()` clears the last action and observation;
+  `AsyncPrefetcher` / `RealtimePolicy` reject `workers != 1` explicitly instead
+  of silently ignoring the value.
+- Release engineering: CI also runs on `v*` tags and smoke-installs the built
+  wheel; the package ships `py.typed`; stale queue/fusion docs are corrected.
 
 ## 1.0.0
 
