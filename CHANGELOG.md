@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.1 (unreleased)
+## 1.0.1
 
 Post-tag fixes only. `v1.0.0` remains at commit `e591efb`; no history was rewritten.
 
@@ -56,6 +56,9 @@ Post-tag fixes only. `v1.0.0` remains at commit `e591efb`; no history was rewrit
 - Documentation: README now leads with a 30-second offline demo and honest
   capability boundaries; added `CONTRIBUTING.md`, v1.0.0 release notes, a launch
   kit and a social-preview asset.
+- Packaging: the distribution is published as `nexusai-runtime` (the import
+  package and CLI stay `nexus`); PyPI uploads use Trusted Publishing through
+  `.github/workflows/publish.yml`.
 
 ## 1.0.0
 

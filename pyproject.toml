@@ -3,11 +3,9 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-# PyPI already hosts an unrelated project named `nexusai`. Before publishing,
-# switch to an available distribution name such as `nexusai-runtime`; the import
-# package (`nexus`) and the CLI (`nexus`) stay unchanged.
-name = "nexusai"
-version = "1.0.0"
+# Distribution name on PyPI. The import package and CLI remain `nexus`.
+name = "nexusai-runtime"
+version = "1.0.1"
 description = "Stdlib-only execution layer for agents, robotics, VLA and WAM adapters"
 readme = "README.md"
 requires-python = ">=3.9"

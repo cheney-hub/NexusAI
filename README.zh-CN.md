@@ -10,6 +10,7 @@ Build Once. Train Anywhere. Deploy Everywhere.
 [![Python 3.9–3.13](https://img.shields.io/badge/python-3.9%20%7C%203.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-3776AB)](pyproject.toml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![dependencies: 0](https://img.shields.io/badge/dependencies-0-brightgreen)](pyproject.toml)
+[![PyPI](https://img.shields.io/pypi/v/nexusai-runtime)](https://pypi.org/project/nexusai-runtime/)
 
 NexusAI 不是另一个模型。它是模型、训练循环和真实部署之间的一层小运行时：
 一个带类型的指令、一张计划图、一套 Job 生命周期、一个图执行器。
@@ -59,6 +60,12 @@ graph.run() with VLA policy: {'policy': 5}
 | `Job` 边界的 checkpoint、重试和 resume | RACE、saga 或分布式事务 |
 
 ## 安装
+
+```bash
+python -m pip install nexusai-runtime
+```
+
+或者从源码安装：
 
 ```bash
 git clone https://github.com/cheney-hub/NexusAI.git
@@ -163,6 +170,7 @@ CI 覆盖 Python 3.9–3.13，以及 Gym、示例、打包和 wheel 安装冒烟
 - [RFC-0001：架构](docs/rfc/RFC-0001-Architecture.md)
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - [实现说明](docs/IMPLEMENTATION_NOTES.md)
+- [发布流程](docs/RELEASING.md)
 - [CHANGELOG.md](CHANGELOG.md)
 - [CONTRIBUTING.md](CONTRIBUTING.md)
 
