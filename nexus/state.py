@@ -2,10 +2,10 @@
 from __future__ import annotations
 import copy
 from collections import defaultdict
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from typing import Any, Dict, Mapping, Optional, Protocol, Tuple
 
-from .checkpoint import CheckpointStore
+from .checkpoint import CheckpointError, CheckpointStore
 from .contracts import Effect
 
 SessionId = str
@@ -46,10 +46,14 @@ class InMemoryStateStore:
         self._data: Dict[str, Dict[str, Any]] = defaultdict(dict)
 
     def get(self, session: Optional[SessionId], key: str, default: Any = None) -> Any:
-        return copy.deepcopy(self._data[normalize_session(session)].get(key, default))
+        # Do not use ``self._data[session]`` here: ``_data`` is a defaultdict,
+        # so a read would create an empty session and leak memory for every
+        # session name ever observed by a long-running process.
+        values = self._data.get(normalize_session(session))
+        return copy.deepcopy(values.get(key, default) if values is not None else default)
 
     def set(self, session: Optional[SessionId], key: str, value: Any) -> None:
-        self._data[normalize_session(session)][key] = copy.deepcopy(value)
+        self._data.setdefault(normalize_session(session), {})[key] = copy.deepcopy(value)
 
     def clear(self, session: Optional[SessionId] = None) -> None:
         if session is None:
@@ -61,11 +65,17 @@ class InMemoryStateStore:
         return {"format": "nexus-state-v1", "sessions": copy.deepcopy(dict(self._data))}
 
     def load_state_dict(self, state: Mapping[str, Any]) -> None:
+        if not isinstance(state, Mapping):
+            raise ValueError("state checkpoint must be a mapping")
         sessions = state.get("sessions", {})
         if not isinstance(sessions, Mapping):
             raise ValueError("state checkpoint must contain a sessions mapping")
-        self._data = defaultdict(dict,
-                                {str(key): copy.deepcopy(dict(value)) for key, value in sessions.items()})
+        restored: Dict[str, Dict[str, Any]] = {}
+        for key, value in sessions.items():
+            if not isinstance(value, Mapping):
+                raise ValueError("state session %r must be a mapping" % (key,))
+            restored[str(key)] = copy.deepcopy(dict(value))
+        self._data = defaultdict(dict, restored)
 
     def __repr__(self) -> str:
         return "InMemoryStateStore(sessions=%d)" % len(self._data)
@@ -100,7 +110,14 @@ class EffectLedger:
         if isinstance(record, EffectRecord):
             return record
         if isinstance(record, Mapping):
-            return EffectRecord(**dict(record))
+            # Ignore unknown keys so a checkpoint written by a newer runtime
+            # can still be read by this one instead of failing with TypeError.
+            known = {item.name for item in fields(EffectRecord)}
+            payload = {key: value for key, value in record.items() if key in known}
+            try:
+                return EffectRecord(**payload)
+            except (TypeError, ValueError) as exc:
+                raise CheckpointError("invalid effect record: %s" % exc) from exc
         raise TypeError("effect record must be an EffectRecord or mapping")
 
     def record(self, effect: Effect, *, status: str = "committed", attempt: int = 1, details: Optional[Mapping[str, Any]] = None) -> EffectRecord:

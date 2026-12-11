@@ -59,7 +59,10 @@ class ClusterRuntime:
     capabilities = RuntimeCapabilities(sequential=True, parallel=True)
 
     def __init__(self, workers: Optional[int] = None, *, mode: str = "thread") -> None:
-        self.workers = workers or max(1, os.cpu_count() or 1); self.mode = mode; self._delegate: Optional[Any] = None
+        if workers is not None and int(workers) < 1:
+            raise ValueError("workers must be at least 1")
+        self.workers = int(workers) if workers is not None else max(1, os.cpu_count() or 1)
+        self.mode = mode; self._delegate: Optional[Any] = None
         if mode == "thread": return
         factory = runtimes.get(mode)
         if factory is None:

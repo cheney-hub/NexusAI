@@ -1,6 +1,7 @@
 from __future__ import annotations
 import argparse
 import json
+import sys
 from typing import Any, Dict, Optional, Sequence
 from . import __version__
 
@@ -101,6 +102,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[Sequence[str]]=None) -> int:
     args = build_parser().parse_args(argv)
     commands = {'check': cmd_check, 'train': cmd_train}
-    return commands[args.command](args)
+    try:
+        return commands[args.command](args)
+    except KeyboardInterrupt:
+        print('nexus %s: interrupted' % args.command, file=sys.stderr)
+        return 130
+    except Exception as exc:
+        # A CLI should report actionable failures, not dump a traceback.
+        print('nexus %s: %s' % (args.command, exc), file=sys.stderr)
+        return 1
 if __name__ == '__main__':
     raise SystemExit(main())
