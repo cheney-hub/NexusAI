@@ -514,9 +514,12 @@ class Policy:
                 raise ValueError("checkpoint value weights have width %d, expected %d"
                                  % (len(value_weights), expected))
         mlp = data.get("mlp")
+        mlp_state = None
         if mlp:
             if self._mlp is None:
                 raise ValueError("checkpoint contains MLP weights for a linear engine")
+            if not isinstance(mlp, Mapping):
+                raise ValueError("malformed MLP checkpoint: not a mapping")
             try:
                 hidden = tuple(int(size) for size in mlp["hidden_sizes"])
                 actions = int(mlp["n_actions"])
@@ -524,6 +527,14 @@ class Policy:
                 raise ValueError("malformed MLP checkpoint: %s" % exc) from exc
             if hidden != self.hidden_sizes or actions != self.n_actions:
                 raise ValueError("MLP checkpoint does not match policy architecture")
+            # Load into a throwaway network so a corrupt layer cannot leave the
+            # live policy half-updated.
+            mlp_state = MLPPolicy(self.n_actions, self.hidden_sizes,
+                                  mlp.get("n_features"), self.rng)
+            try:
+                mlp_state.load_state_dict(mlp)
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("malformed MLP checkpoint: %s" % exc) from exc
         try:
             baseline = float(data.get("baseline", 0.0))
             value_bias = float(data.get("value_bias", 0.0))
@@ -540,9 +551,9 @@ class Policy:
         self._use_critic = use_critic
         if value_weights is not None:
             self.value.weights, self.value.bias = value_weights, value_bias
-        if mlp:
-            self._mlp.load_state_dict(mlp)
-            self.n_features = self._mlp.n_features
+        if mlp_state is not None:
+            self._mlp = mlp_state
+            self.n_features = mlp_state.n_features
         elif weights and self.n_features is None and weights[0]:
             self.n_features = len(weights[0])
         self.rng.setstate(rng_state)

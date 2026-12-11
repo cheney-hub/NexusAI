@@ -111,6 +111,16 @@ class PolicyCheckpointTests(unittest.TestCase):
                 "value_weights": [0.0],
             })
 
+    def test_malformed_mlp_weights_do_not_half_load(self):
+        engine = Policy(n_actions=2, n_features=2, hidden_sizes=(4,), seed=1)
+        engine._mlp.ensure([0.0, 0.0])
+        corrupted = json.loads(json.dumps(engine.state_dict()))
+        corrupted["mlp"]["weights"][0][0][0] = "not-a-number"
+        before = engine.state_dict()
+        with self.assertRaisesRegex(ValueError, "malformed MLP"):
+            engine.load_state_dict(corrupted)
+        self.assertEqual(engine.state_dict(), before)
+
 
 class ClusterRuntimeTests(unittest.TestCase):
     def test_non_positive_workers_are_rejected(self):
