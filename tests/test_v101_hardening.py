@@ -7,9 +7,11 @@ import tempfile
 import threading
 import unittest
 from contextlib import redirect_stderr
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
+import email.utils
 
 from nexus import (
     ClusterRuntime,
@@ -171,6 +173,21 @@ class JobReprTests(unittest.TestCase):
             self.assertIn("broken", repr(job))
 
 
+class HTTPVLARetryPolicyTests(unittest.TestCase):
+    class _Error:
+        def __init__(self, header=None):
+            self.headers = {} if header is None else {"Retry-After": header}
+
+    def test_retry_after_seconds_and_http_date_are_capped(self):
+        model = HTTPVLAModel("http://example.test/act")
+        self.assertEqual(model._retry_delay(self._Error("2"), 0), 2.0)
+        self.assertEqual(model._retry_delay(self._Error("300"), 0), 5.0)
+        future = email.utils.format_datetime(
+            datetime.now(timezone.utc) + timedelta(seconds=30), usegmt=True)
+        self.assertEqual(model._retry_delay(self._Error(future), 0), 5.0)
+        self.assertIsNone(model._parse_retry_after("not a date"))
+
+
 class HTTPVLAResilienceTests(unittest.TestCase):
     def setUp(self):
         test = self
@@ -228,7 +245,7 @@ class HTTPVLAResilienceTests(unittest.TestCase):
         self.handler.responses = [(200, b"<html>proxy error</html>")]
         self.handler.calls = 0
         model = HTTPVLAModel(self.endpoint)
-        with self.assertRaisesRegex(InferenceError, "invalid JSON"):
+        with self.assertRaisesRegex(InferenceError, "invalid or truncated"):
             model.infer({"image": 1})
 
     def test_chunk_size_can_be_configured_per_chunk(self):

@@ -68,10 +68,11 @@ Post-tag fixes only. `v1.0.0` remains at commit `e591efb`; no history was rewrit
 - Prefetching: `AsyncPrefetcher` counts each completed job once even when
   `result()` is read before `take()`, and `ChunkPolicy.prefetch()` replaces an
   unconsumed result, reports `new_chunk`, and refuses overlapping submits.
-- HTTP VLA: opt-in retries with exponential backoff (honouring `Retry-After`)
-  for 429/5xx and transient transport errors, configurable `timeout`/`chunk_size`,
-  bounded error bodies, and clear `InferenceError`s for encoding and JSON
-  failures. `ActionChunk` is now iterable.
+- HTTP VLA: opt-in retries with jittered exponential backoff (honouring
+  `Retry-After` as seconds or an HTTP date, capped) for 429/5xx and transient
+  transport/protocol errors, configurable `timeout`/`chunk_size`, bounded error
+  bodies, and clear `InferenceError`s for encoding and invalid responses.
+  `ActionChunk` is now iterable.
 - Learning safety: checkpoint shapes (action rows, feature widths, value
   weights, MLP architecture, RNG/training state) are validated before mutating
   the engine, so a corrupt checkpoint cannot half-load a policy.

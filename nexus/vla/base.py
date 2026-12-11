@@ -1,6 +1,7 @@
 """Canonical Vision-Language-Action adapters and registry (stdlib only)."""
 from __future__ import annotations
-import json, time, urllib.error, urllib.request
+import email.utils, http.client, json, random, time, urllib.error, urllib.request
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
 
 from ..capabilities import vla_slots
@@ -135,17 +136,41 @@ class HTTPVLA(VLAModel):
     def _read_json(response: Any) -> Any:
         try:
             return json.loads(response.read().decode("utf-8"))
-        except (UnicodeDecodeError, ValueError) as exc:
-            raise InferenceError("VLA endpoint returned invalid JSON", stage="vla") from exc
+        except (UnicodeDecodeError, ValueError, http.client.HTTPException) as exc:
+            raise InferenceError(
+                "VLA endpoint returned an invalid or truncated response",
+                stage="vla") from exc
+
+    @staticmethod
+    def _parse_retry_after(value: Any) -> Optional[float]:
+        """Parse ``Retry-After`` as delta-seconds or an HTTP date."""
+        text = str(value).strip()
+        try:
+            return float(text)
+        except ValueError:
+            pass
+        try:
+            moment = email.utils.parsedate_to_datetime(text)
+        except (TypeError, ValueError):
+            return None
+        if moment is None:
+            return None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        return (moment - datetime.now(timezone.utc)).total_seconds()
 
     def _retry_delay(self, exc: urllib.error.HTTPError, attempt: int) -> float:
         header = exc.headers.get("Retry-After") if exc.headers is not None else None
         if header:
-            try:
-                return max(0.0, min(float(header), 5.0))
-            except (TypeError, ValueError):
-                pass
-        return self.retry_backoff * (2 ** attempt)
+            delay = self._parse_retry_after(header)
+            if delay is not None:
+                # Cap server hints: an unbounded Retry-After can stall a
+                # control loop long past its usefulness.
+                return max(0.0, min(delay, 5.0))
+        # Full jitter spreads retries so many clients do not reconnect in
+        # lockstep after a shared outage.
+        ceiling = self.retry_backoff * (2 ** attempt)
+        return random.uniform(0.0, ceiling) if ceiling > 0 else 0.0
 
     def infer(self, observation: Any, timeout: Optional[float] = None) -> Any:
         call_timeout = self.timeout if timeout is None else float(timeout)
@@ -167,14 +192,18 @@ class HTTPVLA(VLAModel):
                 if exc.code not in self._RETRY_STATUSES or attempt >= self.retries:
                     raise error from exc
                 time.sleep(self._retry_delay(exc, attempt))
-            except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+            except (urllib.error.URLError, http.client.HTTPException,
+                    TimeoutError, ConnectionError, OSError) as exc:
                 error = InferenceError(
                     "cannot reach VLA endpoint %s: %s" % (self.endpoint, exc),
                     stage="vla", retryable=True,
                     details={"endpoint": self.endpoint})
                 if attempt >= self.retries:
                     raise error from exc
-                time.sleep(self.retry_backoff * (2 ** attempt))
+                # Reuse the same jittered backoff; there is no Retry-After hint
+                # on transport failures.
+                time.sleep(random.uniform(0.0, self.retry_backoff * (2 ** attempt))
+                           if self.retry_backoff > 0 else 0.0)
         if not isinstance(data, Mapping):
             return data
         if data.get("error"):
