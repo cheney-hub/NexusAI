@@ -314,6 +314,10 @@ class Config:
             raise ValueError('max_attempts must be at least 1')
         if self.backoff < 0:
             raise ValueError('backoff cannot be negative')
+        if self.deadline is not None and self.deadline < 0:
+            raise ValueError('deadline cannot be negative')
+        if int(self.checkpoint_every) < 1:
+            raise ValueError('checkpoint_every must be at least 1')
         if self.replay not in ('none', 'from_checkpoint', 'from_start'):
             raise ValueError('replay must be none, from_checkpoint or from_start')
 
@@ -818,7 +822,14 @@ class Job:
         return promote(self, strict=True)
 
     def __repr__(self) -> str:
-        return 'Job(name=%r, digest=%r)' % (self.name, self.compile().digest)
+        # ``repr`` must never raise: a half-built or invalid job is exactly
+        # when a debugger/log line prints it. Compilation errors are surfaced
+        # by ``compile()``/``run()`` instead.
+        try:
+            digest = self.compile().digest
+        except Exception:
+            digest = None
+        return 'Job(name=%r, digest=%r)' % (self.name, digest)
 
 class PromotedInstr:
 

@@ -1,9 +1,10 @@
 """Canonical Vision-Language-Action adapters and registry (stdlib only)."""
 from __future__ import annotations
-import json, urllib.error, urllib.request
+import json, time, urllib.error, urllib.request
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
 
 from ..capabilities import vla_slots
+from ..core.errors import InferenceError
 from ..registry import SlotRegistry
 from ..state import StatefulMixin
 from ..wam.base import _accepts, actions_as_list
@@ -30,6 +31,10 @@ class ActionChunk:
         action = self.actions[self.index]
         self.index += 1
         return action
+    def __iter__(self) -> "ActionChunk":
+        return self
+    def __next__(self) -> Any:
+        return self.next()
     def reset(self) -> None:
         self.index = 0
 
@@ -71,17 +76,38 @@ class Slot(VLAModel):
 
 
 class HTTPVLA(VLAModel):
-    """Stdlib HTTP client; chunking is opt-in via ``chunked=True``."""
+    """Stdlib HTTP client; chunking is opt-in via ``chunked=True``.
+
+    Inference is read-only, so transient transport failures (timeouts, 429/5xx
+    responses) can be retried safely. Retries are opt-in: real-time control
+    loops usually want a fast fallback instead of a blocking retry.
+    """
 
     name = "http-vla"
     _TIMEOUT, _CHUNK_SIZE, _RESPONSE_KEY = 30.0, 4, "action"
+    _RETRY_STATUSES = frozenset((408, 425, 429, 500, 502, 503, 504))
+    _MAX_ERROR_BODY = 4096
 
     def __init__(self, endpoint: str, instruction: Optional[str] = None,
-                 unnorm_key: Optional[str] = None, chunked: bool = False) -> None:
+                 unnorm_key: Optional[str] = None, chunked: bool = False, *,
+                 timeout: Optional[float] = None, retries: int = 0,
+                 retry_backoff: float = 0.2,
+                 chunk_size: Optional[int] = None) -> None:
         if not endpoint.startswith(("http://", "https://")):
             raise ValueError("endpoint must be an http:// or https:// URL")
+        if timeout is not None and float(timeout) <= 0:
+            raise ValueError("timeout must be positive")
+        if int(retries) < 0:
+            raise ValueError("retries cannot be negative")
+        if float(retry_backoff) < 0:
+            raise ValueError("retry_backoff cannot be negative")
+        if chunk_size is not None and int(chunk_size) < 1:
+            raise ValueError("chunk_size must be at least 1")
         self.endpoint, self.instruction, self.unnorm_key = endpoint, instruction, unnorm_key
         self.chunked = bool(chunked)
+        self.timeout = self._TIMEOUT if timeout is None else float(timeout)
+        self.retries, self.retry_backoff = int(retries), float(retry_backoff)
+        self.chunk_size = self._CHUNK_SIZE if chunk_size is None else int(chunk_size)
         caps = ("sync-infer", "http", "vla.sync-infer", "vla.http")
         if self.chunked:
             caps += ("action-chunk", "vla.action-chunk")
@@ -95,24 +121,65 @@ class HTTPVLA(VLAModel):
             payload.setdefault("unnorm_key", self.unnorm_key)
         return payload
 
-    def infer(self, observation: Any, timeout: Optional[float] = None) -> Any:
-        body = json.dumps(self._payload(observation), ensure_ascii=False).encode("utf-8")
-        request = urllib.request.Request(
-            self.endpoint, data=body, headers={"Content-Type": "application/json"})
+    def _request(self, observation: Any) -> urllib.request.Request:
         try:
-            with urllib.request.urlopen(
-                    request, timeout=self._TIMEOUT if timeout is None else float(timeout)) as response:
-                data = json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"VLA endpoint returned HTTP {exc.code}: {detail}") from exc
-        except urllib.error.URLError as exc:
-            raise RuntimeError(f"cannot reach VLA endpoint {self.endpoint}: {exc}") from exc
+            body = json.dumps(self._payload(observation), ensure_ascii=False).encode("utf-8")
+        except (TypeError, ValueError) as exc:
+            raise InferenceError("cannot encode VLA request: %s" % exc,
+                                 stage="vla") from exc
+        return urllib.request.Request(
+            self.endpoint, data=body,
+            headers={"Content-Type": "application/json", "Accept": "application/json"})
+
+    @staticmethod
+    def _read_json(response: Any) -> Any:
+        try:
+            return json.loads(response.read().decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise InferenceError("VLA endpoint returned invalid JSON", stage="vla") from exc
+
+    def _retry_delay(self, exc: urllib.error.HTTPError, attempt: int) -> float:
+        header = exc.headers.get("Retry-After") if exc.headers is not None else None
+        if header:
+            try:
+                return max(0.0, min(float(header), 5.0))
+            except (TypeError, ValueError):
+                pass
+        return self.retry_backoff * (2 ** attempt)
+
+    def infer(self, observation: Any, timeout: Optional[float] = None) -> Any:
+        call_timeout = self.timeout if timeout is None else float(timeout)
+        if call_timeout <= 0:
+            raise ValueError("timeout must be positive")
+        request = self._request(observation)
+        data: Any = None
+        for attempt in range(self.retries + 1):
+            try:
+                with urllib.request.urlopen(request, timeout=call_timeout) as response:
+                    data = self._read_json(response)
+                break
+            except urllib.error.HTTPError as exc:
+                detail = exc.read(self._MAX_ERROR_BODY).decode("utf-8", errors="replace")
+                error = InferenceError(
+                    "VLA endpoint returned HTTP %d: %s" % (exc.code, detail),
+                    stage="vla", retryable=exc.code in self._RETRY_STATUSES,
+                    details={"status": exc.code, "endpoint": self.endpoint})
+                if exc.code not in self._RETRY_STATUSES or attempt >= self.retries:
+                    raise error from exc
+                time.sleep(self._retry_delay(exc, attempt))
+            except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+                error = InferenceError(
+                    "cannot reach VLA endpoint %s: %s" % (self.endpoint, exc),
+                    stage="vla", retryable=True,
+                    details={"endpoint": self.endpoint})
+                if attempt >= self.retries:
+                    raise error from exc
+                time.sleep(self.retry_backoff * (2 ** attempt))
         if not isinstance(data, Mapping):
             return data
         if data.get("error"):
-            raise RuntimeError(f"VLA endpoint error: {data['error']}")
-        for key in (self._RESPONSE_KEY, "action", "actions", "output"):
+            raise InferenceError("VLA endpoint error: %s" % data["error"], stage="vla")
+        for key in dict.fromkeys((self._RESPONSE_KEY, "action", "actions", "output")):
             if key in data:
                 return data[key]
         return dict(data)
@@ -120,8 +187,15 @@ class HTTPVLA(VLAModel):
     def infer_chunk(self, observation: Any, **kwargs: Any) -> ActionChunk:
         if not self.chunked:
             return super().infer_chunk(observation, **kwargs)
+        size = kwargs.pop("chunk_size", self.chunk_size)
+        try:
+            size = int(size)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("chunk_size must be an integer") from exc
+        if size < 1:
+            raise ValueError("chunk_size must be at least 1")
         call = _infer_kwargs(self, kwargs)
-        return ActionChunk(actions_as_list(self.infer(observation, **call))[: self._CHUNK_SIZE])
+        return ActionChunk(actions_as_list(self.infer(observation, **call))[:size])
 
 Factory = Callable[..., VLAModel]
 BUILTIN_SLOTS = vla_slots()

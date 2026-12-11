@@ -15,6 +15,7 @@ class AsyncPrefetcher:
         self.infer = infer if callable(infer) else None
         self._pool = ThreadPoolExecutor(max_workers=1)
         self._future: Optional[Future] = None
+        self._counted: Optional[Future] = None
         self._submissions = self._completed = self._taken = self._discarded = 0
     @property
     def pending(self) -> bool:
@@ -56,15 +57,20 @@ class AsyncPrefetcher:
         self._submissions += 1
         self._future = self._pool.submit(job)
     def result(self, timeout: Optional[float] = None) -> Any:
-        if self._future is None:
+        future = self._future
+        if future is None:
             raise RuntimeError("no prefetch has been submitted")
         try:
-            value = self._future.result(timeout=timeout)
+            value = future.result(timeout=timeout)
         except InferenceError:
             raise
         except Exception as exc:
             raise InferenceError("prefetched inference failed", retryable=True) from exc
-        self._completed += 1
+        # ``result()`` may be called before ``take()``; count each completed
+        # job once so ``stats()["completed"]`` still matches submissions.
+        if future is not self._counted:
+            self._completed += 1
+            self._counted = future
         return value
     def take(self, timeout: Optional[float] = None) -> Any:
         value = self.result(timeout=timeout)
@@ -194,13 +200,26 @@ class TemporalEnsembler:
                 "chunks": [{"actions": list(c.actions), "start": c.start, "order": c.order}
                            for c in self._chunks]}
     def load_state_dict(self, state: Mapping[str, Any]) -> None:
+        if not isinstance(state, Mapping):
+            raise ValueError("temporal ensembler checkpoint must be a mapping")
         if state.get("format") != "nexus-temporal-ensembler-v1":
             raise ValueError("unsupported temporal ensembler checkpoint")
+        raw_chunks = state.get("chunks", [])
+        if not isinstance(raw_chunks, (list, tuple)):
+            raise ValueError("temporal ensembler chunks must be a sequence")
+        chunks: List[_Chunk] = []
+        for item in raw_chunks:
+            if not isinstance(item, Mapping):
+                raise ValueError("temporal ensembler chunk must be a mapping")
+            try:
+                actions = list(item["actions"])
+                chunks.append(_Chunk(actions, int(item["start"]), int(item["order"])))
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("malformed temporal ensembler chunk: %s" % exc) from exc
         self.time = int(state.get("time", 0))
         self._sequence = int(state.get("sequence", 0))
         self._generation = int(state.get("generation", 0))
-        self._chunks = [_Chunk(list(c["actions"]), int(c["start"]), int(c["order"]))
-                        for c in state.get("chunks", [])]
+        self._chunks = chunks
         self._prune()
 @dataclass
 class ChunkDecision:
@@ -263,9 +282,17 @@ class ChunkPolicy:
     def prefetch(self, observation: Any, **kwargs: Any) -> None:
         if self.prefetcher is None:
             raise RuntimeError("ChunkPolicy was created without prefetch support")
+        if self.prefetcher.busy():
+            raise RuntimeError("a prefetch is already in flight")
+        # An explicit prefetch supersedes an unconsumed result; otherwise
+        # submit() would reject the new observation after a chunk finished.
+        if self.prefetcher.done():
+            self.prefetcher.discard()
         self._last_observation = observation
         self._submit_time = time.monotonic()
         self.prefetcher.submit(observation, chunk_size=self.chunk_size, **kwargs)
+        self._source = "submitted"
+        self.stats["new_chunk"] += 1
     def _needs_submission(self, now: float) -> bool:
         return self.prefetcher is not None and not self.prefetcher.busy()
     def _submit(self, observation: Any, now: float, **kwargs: Any) -> None:

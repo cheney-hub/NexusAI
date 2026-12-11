@@ -85,6 +85,8 @@ class ValueFunction:
         self._ensure(len(state))
         return sum(w * v for w, v in zip(self.weights or [], state)) + self.bias
     def fit(self, states, targets, epochs=1):
+        if len(states) != len(targets):
+            raise ValueError("states and targets must have the same length")
         if not states:
             return
         self._ensure(len(states[0]))
@@ -277,13 +279,16 @@ class Policy:
         self._mlp = MLPPolicy(self.n_actions, self.hidden_sizes, n_features, self.rng) if self.hidden_sizes else None
     def rng_state(self):
         return list(self.rng.getstate())
-    def load_rng_state(self, state):
+    @staticmethod
+    def _decode_rng_state(state):
         def restore(value):
             return tuple(restore(item) for item in value) if isinstance(value, (list, tuple)) else value
         restored = restore(state)
         if not isinstance(restored, tuple) or len(restored) != 3:
             raise ValueError("invalid RNG state in checkpoint")
-        self.rng.setstate(restored)
+        return restored
+    def load_rng_state(self, state):
+        self.rng.setstate(self._decode_rng_state(state))
     def training_state(self):
         return {"steps": self.steps, "episodes": self.episodes}
     def load_training_state(self, state):
@@ -476,31 +481,87 @@ class Policy:
                         "value_weights": self.value.weights, "value_bias": self.value.bias,
                         "mlp": self._mlp.state_dict() if self._mlp is not None else None})
         return payload
+    @staticmethod
+    def _checkpoint_weights(weights, n_actions, n_features):
+        try:
+            rows = [[float(value) for value in row] for row in weights]
+        except (TypeError, ValueError) as exc:
+            raise ValueError("checkpoint weights are malformed: %s" % exc) from exc
+        if len(rows) != n_actions:
+            raise ValueError("checkpoint has %d action rows, expected %d" % (len(rows), n_actions))
+        if rows:
+            width = len(rows[0])
+            if any(len(row) != width for row in rows):
+                raise ValueError("checkpoint weight rows have inconsistent lengths")
+            if n_features is not None and width != int(n_features):
+                raise ValueError("checkpoint weight width is %d, expected %d" % (width, n_features))
+        return rows
     def load_state_dict(self, data):
-        self.weights, self.baseline = data.get("weights"), data.get("baseline", 0.0)
-        if "use_critic" in data:
-            self._use_critic = bool(data["use_critic"])
-        if data.get("value_weights") is not None:
-            self.value.weights, self.value.bias = data["value_weights"], data.get("value_bias", 0.0)
-        if data.get("mlp"):
+        if not isinstance(data, Mapping):
+            raise ValueError("policy checkpoint must be a mapping")
+        weights = data.get("weights")
+        if weights is not None:
+            weights = self._checkpoint_weights(weights, self.n_actions, self.n_features)
+        use_critic = bool(data["use_critic"]) if "use_critic" in data else self._use_critic
+        value_weights = data.get("value_weights")
+        if value_weights is not None:
+            try:
+                value_weights = [float(value) for value in value_weights]
+            except (TypeError, ValueError) as exc:
+                raise ValueError("checkpoint value weights are malformed: %s" % exc) from exc
+            expected = self.n_features if self.n_features is not None else (len(weights[0]) if weights else None)
+            if expected is not None and len(value_weights) != expected:
+                raise ValueError("checkpoint value weights have width %d, expected %d"
+                                 % (len(value_weights), expected))
+        mlp = data.get("mlp")
+        if mlp:
             if self._mlp is None:
                 raise ValueError("checkpoint contains MLP weights for a linear engine")
-            self._mlp.load_state_dict(data["mlp"])
+            try:
+                hidden = tuple(int(size) for size in mlp["hidden_sizes"])
+                actions = int(mlp["n_actions"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("malformed MLP checkpoint: %s" % exc) from exc
+            if hidden != self.hidden_sizes or actions != self.n_actions:
+                raise ValueError("MLP checkpoint does not match policy architecture")
+        try:
+            baseline = float(data.get("baseline", 0.0))
+            value_bias = float(data.get("value_bias", 0.0))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("checkpoint baseline must be numeric: %s" % exc) from exc
+        rng_state = self._decode_rng_state(data.get("rng_state", self.rng_state()))
+        training = data.get("training_state", {})
+        if not isinstance(training, Mapping):
+            raise ValueError("training_state must be a mapping")
+        steps, episodes = int(training.get("steps", 0)), int(training.get("episodes", 0))
+        # Everything is validated; only now mutate the live engine so a bad
+        # checkpoint cannot leave it half-loaded.
+        self.weights, self.baseline = weights, baseline
+        self._use_critic = use_critic
+        if value_weights is not None:
+            self.value.weights, self.value.bias = value_weights, value_bias
+        if mlp:
+            self._mlp.load_state_dict(mlp)
             self.n_features = self._mlp.n_features
-        self.load_rng_state(data.get("rng_state", self.rng_state()))
-        self.load_training_state(data.get("training_state", {}))
+        elif weights and self.n_features is None and weights[0]:
+            self.n_features = len(weights[0])
+        self.rng.setstate(rng_state)
+        self.steps, self.episodes = steps, episodes
     def save(self, path):
         return default_store.save(path, self.state_dict())
     @classmethod
     def load(cls, path):
-        data, fmt = default_store.load(path), None
+        data = default_store.load(path)
         fmt = data.get("format")
         grpo = fmt == cls.GRPO_FORMAT
         supported = (cls.CHECKPOINT_FORMAT, cls.LEGACY_FORMAT, cls.GRPO_FORMAT, cls.PPO_FORMAT)
         if fmt not in supported or (cls is not Policy and grpo != (cls.CHECKPOINT_FORMAT == cls.GRPO_FORMAT)):
-            raise ValueError("unsupported checkpoint format")
+            raise ValueError("unsupported checkpoint format: %r" % (fmt,))
+        hyperparameters = data.get("hyperparameters")
+        if not isinstance(hyperparameters, Mapping):
+            raise ValueError("checkpoint is missing a hyperparameters mapping")
         defaults = dict(mode="grpo" if grpo else "ppo", advantage="group" if grpo else "gae", lam=0.95, seed=None, ent_coef=0.0, beta=0.0, hidden_sizes=(), value_lr=0.01, normalize_advantage=fmt != cls.LEGACY_FORMAT, minibatch_size=0, value_epochs=1, group_size=4, epsilon=1e-8)
-        defaults.update(data["hyperparameters"])
+        defaults.update(hyperparameters)
         engine = cls(**defaults)
         engine.load_state_dict(data)
         return engine
