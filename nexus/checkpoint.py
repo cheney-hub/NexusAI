@@ -4,6 +4,7 @@ import gzip
 import json
 import os
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional, Protocol, Tuple
@@ -12,6 +13,39 @@ from .core.errors import CheckpointError
 
 CHECKPOINT_VERSION = "nexus-checkpoint-v1"
 _MIGRATIONS: Dict[Tuple[str, str], Callable[[Dict[str, Any]], Dict[str, Any]]] = {}
+
+
+def _fsync_directory(path: Path) -> None:
+    """Best-effort directory fsync; not all platforms/filesystems support it."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        # Windows and some network filesystems may not support directory fsync.
+        return
+    finally:
+        os.close(fd)
+
+
+def _replace_with_retry(source: Path, destination: Path, *,
+                        attempts: int = 5, delay: float = 0.02) -> None:
+    """Replace ``destination`` atomically, retrying transient Windows locks.
+
+    Antivirus scanners and search indexers can briefly hold the destination
+    file open on Windows, making ``os.replace`` fail with ``PermissionError``.
+    The temporary file is unique per writer, so retrying is safe.
+    """
+    for attempt in range(attempts):
+        try:
+            os.replace(str(source), str(destination))
+            return
+        except PermissionError:
+            if attempt + 1 >= attempts:
+                raise
+            time.sleep(delay * (attempt + 1))
 
 
 @dataclass
@@ -50,22 +84,35 @@ class JsonCheckpointStore:
         temporary: Optional[Path] = None
         compressed = destination.suffix == ".gz"
         try:
-            with tempfile.NamedTemporaryFile(mode="wb" if compressed else "wt", encoding=None if compressed else "utf-8", dir=str(destination.parent), prefix=destination.name + ".", suffix=".tmp", delete=False) as handle:
+            with tempfile.NamedTemporaryFile(
+                mode="wb" if compressed else "wt",
+                encoding=None if compressed else "utf-8",
+                dir=str(destination.parent),
+                prefix=destination.name + ".",
+                suffix=".tmp",
+                delete=False,
+            ) as handle:
                 temporary = Path(handle.name)
                 if compressed:
                     with gzip.open(handle, "wt", encoding="utf-8") as stream:
                         json.dump(payload, stream, ensure_ascii=False, indent=2)
+                        stream.flush()
                 else:
                     json.dump(payload, handle, ensure_ascii=False, indent=2)
+                    handle.flush()
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(str(temporary), str(destination))
+            _replace_with_retry(temporary, destination)
+            _fsync_directory(destination.parent)
             temporary = None
         except (OSError, TypeError, ValueError) as exc:
             raise CheckpointError("cannot write checkpoint %s: %s" % (destination, exc)) from exc
         finally:
-            if temporary is not None and temporary.exists():
-                temporary.unlink(missing_ok=True)
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
         return destination
 
     def load(self, path: Any) -> Dict[str, Any]:

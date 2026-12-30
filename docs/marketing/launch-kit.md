@@ -3,14 +3,20 @@
 Practical checklist for the first public push. Everything here is copy-paste
 ready; nothing requires paid promotion.
 
-Current repo state at the time of writing:
+## Current state (2026-12-10)
 
-- 0 stars, 0 forks, 0 watchers
-- 0 GitHub topics
-- 0 GitHub Releases (the `v1.0.0` tag exists, but no release page)
-- empty homepage field
-- no social preview image
-- PyPI name `nexusai` is already used by an unrelated project
+Done:
+
+- [x] Description, homepage and GitHub topics
+- [x] `v1.0.0` release published
+- [x] Social preview uploaded
+- [x] Repository pinned to the profile
+- [x] README, Chinese README and launch docs merged to `main`
+
+Open:
+
+- [ ] First PyPI publish as `nexusai-runtime`
+- [ ] Public launch posts (Show HN, Reddit, X, Chinese channels)
 
 Fix the settings first, then publish content. Sending traffic to an unconfigured
 repository wastes the visit.
@@ -79,29 +85,24 @@ Create a release for the existing tag:
 
 ## 2. PyPI (important for discovery)
 
-`nexusai` on PyPI is an unrelated project, so this repository cannot publish
-under that name. Recommended available name: `nexusai-runtime` (checked against PyPI on
-2026-12-10).
-
-What changes:
-
-- `pyproject.toml`: `name = "nexusai-runtime"`
-- Import stays `import nexus`
-- CLI stays `nexus`
-- Install becomes `pip install nexusai-runtime`
-
-Publish with Trusted Publishing (no long-lived token):
+`nexusai` on PyPI is an unrelated project, so the distribution name is
+**`nexusai-runtime`**. The import package stays `nexus`, and the CLI stays
+`nexus`.
 
 ```bash
-python -m pip install build twine
-python -m build
-python -m twine check dist/*
-# upload via PyPI Trusted Publishing or:
-python -m twine upload dist/*
+python -m pip install nexusai-runtime
 ```
 
-Do not publish until the current review PR is merged and the release notes are
-final. A PyPI release is permanent; a typo cannot be deleted, only yanked.
+The repository is already configured for this:
+
+- `pyproject.toml`: `name = "nexusai-runtime"`, `version = "1.0.1"`
+- `.github/workflows/publish.yml`: builds, validates and uploads through PyPI
+  Trusted Publishing
+- `docs/RELEASING.md`: one-time PyPI publisher setup and the release checklist
+
+Before the first upload, configure the pending publisher on PyPI exactly as
+described in `docs/RELEASING.md`. A PyPI release is permanent; a typo cannot be
+deleted, only yanked.
 
 After publishing, add to the README:
 
@@ -348,7 +349,7 @@ contributing guide first.
 
 | Week | Action |
 | --- | --- |
-| 1 | GitHub settings, release page, social preview, PyPI rename decision |
+| 1 | GitHub settings, release page, social preview, PyPI publisher setup and first publish |
 | 2 | Show HN + r/robotics + X thread; reply to everything |
 | 3 | Publish one technical post (resume semantics or slot/planned) |
 | 4 | Chinese long-form + awesome-list PRs; ship a small patch release |

@@ -3,12 +3,12 @@ import importlib
 import re
 from importlib import metadata
 from typing import Any, Dict, Iterable, List, Optional, Tuple
-__version__ = '1.0.0'
+__version__ = '1.0.1'
 def _version_key(value: str) -> Tuple[int, ...]:
     match = re.match(r"^(\d+(?:\.\d+)*)", str(value))
     return tuple(int(part) for part in match.group(1).split(".")) if match else ()
 try:
-    _installed = metadata.version('nexusai')
+    _installed = metadata.version('nexusai-runtime')
 except metadata.PackageNotFoundError:
     _installed = __version__
 if _installed and _version_key(_installed) > _version_key(__version__):

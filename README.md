@@ -10,6 +10,7 @@ English · [简体中文](README.zh-CN.md)
 [![Python 3.9–3.13](https://img.shields.io/badge/python-3.9%20%7C%203.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-3776AB)](pyproject.toml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![dependencies: 0](https://img.shields.io/badge/dependencies-0-brightgreen)](pyproject.toml)
+[![PyPI](https://img.shields.io/pypi/v/nexusai-runtime)](https://pypi.org/project/nexusai-runtime/)
 
 NexusAI is not another model. It is the small runtime between your
 vision-language-action models, world-action models, reinforcement-learning
@@ -65,6 +66,12 @@ or a robot are explicit slots; everything else runs offline.
 | Checkpoints, retries and resume at `Job` boundaries | RACE, saga compensation or distributed transactions |
 
 ## Install
+
+```bash
+python -m pip install nexusai-runtime
+```
+
+Or from source:
 
 ```bash
 git clone https://github.com/cheney-hub/NexusAI.git
@@ -262,6 +269,7 @@ examples, packaging and a wheel install smoke test.
 - [RFC-0001: architecture](docs/rfc/RFC-0001-Architecture.md)
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - [实现说明](docs/IMPLEMENTATION_NOTES.md)
+- [Releasing](docs/RELEASING.md)
 - [CHANGELOG.md](CHANGELOG.md)
 
 ## Contributing
