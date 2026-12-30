@@ -296,14 +296,19 @@ class WAM(WorldActionModel):
         return actions, future, latents
 
     def _decoupled(self, o: Any, kw: Dict[str, Any], future: Any, latents: Any) -> Tuple[Any, Any, Any]:
+        # A dedicated pool only pays off when both branches actually run; on
+        # single-expert models it adds thread startup latency to every tick.
+        if self.future is None:
+            return self._actions(o, kw), future, latents
+        if self.action is None:
+            future, latents = self._future(o, kw)
+            return None, future, latents
         actions: Any = None
         with ThreadPoolExecutor(max_workers=2) as pool:
-            ft = pool.submit(self._future, o, dict(kw)) if self.future else None
-            at = pool.submit(self._actions, o, dict(kw)) if self.action else None
-            if ft is not None:
-                future, latents = ft.result()
-            if at is not None:
-                actions = at.result()
+            ft = pool.submit(self._future, o, dict(kw))
+            at = pool.submit(self._actions, o, dict(kw))
+            future, latents = ft.result()
+            actions = at.result()
         return actions, future, latents
 
     def _idm(self, o: Any, kw: Dict[str, Any], future: Any, latents: Any) -> Tuple[Any, Any, Any]:

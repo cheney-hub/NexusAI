@@ -59,6 +59,29 @@ Post-tag fixes only. `v1.0.0` remains at commit `e591efb`; no history was rewrit
 - Packaging: the distribution is published as `nexusai-runtime` (the import
   package and CLI stay `nexus`); PyPI uploads use Trusted Publishing through
   `.github/workflows/publish.yml`.
+- Checkpoint durability: writes fsync both the file and its directory, flush
+  gzip streams, and retry transient Windows `os.replace` locks caused by
+  antivirus/indexers; temporary files are always cleaned up.
+- State stores: reading an unknown session no longer creates an empty session
+  entry; effect records ignore unknown future fields and malformed records raise
+  `CheckpointError` instead of leaking `TypeError`.
+- Prefetching: `AsyncPrefetcher` counts each completed job once even when
+  `result()` is read before `take()`, and `ChunkPolicy.prefetch()` replaces an
+  unconsumed result, reports `new_chunk`, and refuses overlapping submits.
+- HTTP VLA: opt-in retries with jittered exponential backoff (honouring
+  `Retry-After` as seconds or an HTTP date, capped) for 429/5xx and transient
+  transport/protocol errors, configurable `timeout`/`chunk_size`, bounded error
+  bodies, and clear `InferenceError`s for encoding and invalid responses.
+  `ActionChunk` is now iterable.
+- Learning safety: checkpoint shapes (action rows, feature widths, value
+  weights, MLP architecture, RNG/training state) are validated before mutating
+  the engine, so a corrupt checkpoint cannot half-load a policy.
+- Runtime/chunking performance: WAM decoupled mode runs single-expert programs
+  inline instead of spawning a thread pool each tick; `ClusterRuntime` rejects
+  `workers < 1`; `Config` validates `deadline` and `checkpoint_every`.
+- Diagnostics: `Job.__repr__` never raises when a plan cannot compile, and the
+  CLI reports failures as `nexus <command>: <message>` with exit code 1
+  (Ctrl-C returns 130) instead of dumping a traceback.
 
 ## 1.0.0
 
